@@ -379,6 +379,20 @@ local function naturaliser(comp, tool, anim)
     end
 end
 
+-- Resolve 21.2 n'a plus SaveSettings : deux fonctions du modèle s'arrêtaient avant de
+-- caler les mots sur la voix. On y écrit les clés avec SetKeyFrames.
+local function reparer_calage(tool)
+    for _, cle in ipairs({ "ApplyWordTiming", "ApplyAnimationLevel" }) do
+        local code = tool:GetData(cle)
+        if type(code) == "string" then
+            code = code:gsub("spline:SaveSettings%(%)", "{ Tools = { [spline.Name] = {} } }")
+            code = code:gsub("spline:LoadSettings%(settings%)",
+                "spline:SetKeyFrames(settings.Tools[spline.Name].KeyFrames, true)")
+            tool:SetData(cle, code)
+        end
+    end
+end
+
 function commandes.add_captions(req)
     local projet, timeline = contexte()
     local chunk, err = charger(req.data)
@@ -430,6 +444,7 @@ function commandes.add_captions(req)
             local texte = comp:FindTool("Template") or comp:FindToolByID("TextPlus")
             if not tool or not texte then error("modèle incomplet") end
             local cfps = tonumber(comp:GetPrefs("Comp.FrameFormat.Rate")) or tpl_fps
+            reparer_calage(tool)
             -- le minutage doit être en place avant le texte (le modèle le lit au changement)
             tool:SetData("WordTiming", minutage_mots(caps[i].w, cfps, caps[i].s))
             texte:SetInput("Text", caps[i].t)
