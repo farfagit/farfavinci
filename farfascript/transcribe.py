@@ -236,6 +236,50 @@ def mots_local(a, langue):
     return mots
 
 
+def zones_de_voix(audio):
+    """[(début, fin)] en secondes : là où quelqu'un parle. Entre deux zones : pause ou respiration."""
+    from faster_whisper.audio import decode_audio
+    from faster_whisper.vad import VadOptions, get_speech_timestamps
+    reglages = VadOptions(threshold=0.5, neg_threshold=0.5, min_silence_duration_ms=150, speech_pad_ms=0)
+    zones = get_speech_timestamps(decode_audio(audio), reglages)
+    # le détecteur réagit environ 0,05 s après le début de la voix
+    return [(max(0, z["start"] / 16000 - 0.05), z["end"] / 16000) for z in zones]
+
+
+def caler_sur_voix(mots, zones):
+    """Whisper étire les mots sur les silences voisins : on ramène chaque mot dans la voix."""
+    pauses = list(zip([0.0] + [f for _, f in zones], [d for d, _ in zones] + [float("inf")]))
+    for m in mots:
+        plausible = 0.1 + 0.07 * len(m.word.strip())  # durée habituelle d'un mot de cette longueur
+        for a, b in pauses:
+            if m.start >= a and m.end <= b:
+                break  # mot entier dans une « pause » : le détecteur l'a manqué, on n'y touche pas
+            if m.start < b and m.end > a:  # à cheval : on garde le côté le plus crédible
+                avant, apres = a - m.start, m.end - b
+                if avant <= 0 or (apres > 0 and abs(apres - plausible) < abs(avant - plausible)):
+                    m.start = b
+                else:
+                    m.end = a
+    for m, suivant in zip(mots, mots[1:] + [None]):
+        for a, _ in pauses:  # dernier mot avant une pause : il dure jusqu'à la fin de la voix
+            if m.start < a and 0 < a - m.end < 1 and (suivant is None or suivant.start >= a):
+                m.end = a
+    # mots sans durée : ils partagent le temps du mot précédent, selon leur longueur
+    i = 0
+    while i < len(mots):
+        j = i + 1
+        while j < len(mots) and mots[j].end - mots[j].start < 0.05 and mots[j].start - mots[i].end < 0.05:
+            j += 1
+        groupe = mots[i:j]
+        if len(groupe) > 1:
+            t, fin = groupe[0].start, max(m.end for m in groupe)
+            pas = (fin - t) / sum(len(m.word.strip()) for m in groupe)
+            for m in groupe:
+                m.start, m.end = t, t + pas * len(m.word.strip())
+                t = m.end
+        i = j
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("audio")
@@ -266,12 +310,14 @@ def main():
     else:
         mots = mots_local(a, langue)
 
+    caler_sur_voix(mots, zones_de_voix(a.audio))
+
     if a.mode == "mot":
         blocs = [[w] for w in mots]
         # prolonge chaque mot jusqu'au suivant si la pause est courte (évite le clignotement)
         for i in range(len(blocs) - 1):
             w, suivant = blocs[i][0], blocs[i + 1][0]
-            if 0 < suivant.start - w.end < 0.4:
+            if 0 < suivant.start - w.end < 0.2:
                 w.end = suivant.start
     elif a.mode == "phrase":
         blocs = decouper_phrases(mots)

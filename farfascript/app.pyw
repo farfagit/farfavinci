@@ -603,9 +603,9 @@ class App(ui.Fenetre):
         self.ui(self._etape, "pose", titre)
         with open(base + ".json", encoding="utf-8") as f:
             captions = json.load(f)
-        # un titre reste affiché jusqu'au suivant si la pause est courte
+        # un titre reste affiché jusqu'au suivant si la pause est trop courte pour s'entendre
         for c, suivant in zip(captions, captions[1:]):
-            if 0 < suivant["s"] - c["e"] < 0.6:
+            if 0 < suivant["s"] - c["e"] < 0.2:
                 c["e"] = suivant["s"]
         donnees = base + "_titres.lua"
         ecrire_donnees_lua(donnees, captions, self.reglages_modele(), self.remplacer.get(),
