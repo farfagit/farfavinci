@@ -226,6 +226,16 @@ local function est_modele(nom)
     return type(nom) == "string" and nom:sub(1, #NOM_MODELE) == NOM_MODELE
 end
 
+-- Un titre posé s'appelle « Text+ » depuis Resolve 21.2 : on le reconnaît à son outil Fusion
+local function est_notre_titre(item)
+    if est_modele(item:GetName()) then return true end
+    local ok, trouve = pcall(function()
+        local comp = item:GetFusionCompByIndex(1)
+        return comp and comp:FindTool("AutoSubs") ~= nil
+    end)
+    return ok and trouve or false
+end
+
 local function chercher_modele(dossier)
     for _, clip in ipairs(dossier:GetClipList() or {}) do
         if est_modele(clip:GetClipProperty("Clip Name")) then return clip end
@@ -385,7 +395,7 @@ function commandes.add_captions(req)
         -- on n'efface que nos titres, jamais les clips de l'utilisateur sur cette piste
         local anciens = {}
         for _, it in ipairs(timeline:GetItemListInTrack("video", piste) or {}) do
-            if est_modele(it:GetName()) then anciens[#anciens + 1] = it end
+            if est_notre_titre(it) then anciens[#anciens + 1] = it end
         end
         if #anciens > 0 then timeline:DeleteClips(anciens, false) end
     end
