@@ -43,6 +43,24 @@ def _decoder(b64):
     return res
 
 
+def _lire(cle, prefs):
+    """Valeurs publiées par le pont : bridge/<cle>.txt (DaVinci 21.1.2+) et Fusion.prefs."""
+    valeurs = []
+    try:
+        with open(os.path.join(MAILBOX, cle + ".txt"), encoding="latin-1") as f:
+            texte = f.read()
+        if texte.endswith("\n"):  # sinon écriture en cours
+            valeurs.append(texte.strip())
+    except OSError:
+        pass
+    try:
+        with open(prefs, "rb") as f:
+            valeurs.append(_valeur(f.read().decode("latin-1"), cle) or "")
+    except OSError:
+        pass
+    return valeurs
+
+
 _verrou = threading.Lock()
 
 
@@ -90,18 +108,13 @@ def _envoyer(cmd, timeout, **args):
     ack = False
     try:
         while True:
-            try:
-                with open(prefs, "rb") as f:
-                    texte = f.read().decode("latin-1")
-            except OSError:
-                texte = ""
-            rep = _valeur(texte, "FMReply")
-            if rep and rep.startswith(id_ + ":"):
+            rep = next((v for v in _lire("FMReply", prefs) if v.startswith(id_ + ":")), None)
+            if rep:
                 res = _decoder(rep[len(id_) + 1:])
                 if "erreur" in res:
                     raise PontErreur(res["erreur"])
                 return res
-            if not ack and _valeur(texte, "FMAck") == id_:
+            if not ack and id_ in _lire("FMAck", prefs):
                 ack = True
             if not ack and time.time() - debut > 4:
                 raise PontErreur(

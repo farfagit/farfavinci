@@ -63,6 +63,7 @@ modèle SAM 2 (environ 320 Mo).
 | Problème | Solution |
 |---|---|
 | « Pont DaVinci non lancé » | Espace de travail > Scripts > farfamask |
+| Rien ne se passe au clic (DaVinci 21.1.2 ou plus récent) | Installe la dernière version de farfamask, puis redémarre Windows |
 | farfamask absent du menu Scripts | Redémarre DaVinci après l'installation |
 | Le masque ne démarre pas | Voir `%LOCALAPPDATA%\farfamask\work\masque_journal.txt` |
 

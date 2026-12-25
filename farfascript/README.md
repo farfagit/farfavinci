@@ -56,6 +56,7 @@ Tout est installé dans `%LOCALAPPDATA%\farfascript` ; ce dossier peut ensuite �
 | Problème | Solution |
 |---|---|
 | « Pont DaVinci non lancé » | Espace de travail > Scripts > farfascript |
+| Rien ne se passe au clic (DaVinci 21.1.2 ou plus récent) | Installe la dernière version de farfascript, puis redémarre Windows |
 | farfascript absent du menu Scripts | Redémarre DaVinci après l'installation |
 | Texte en carrés vides | Choisis une police qui contient les caractères de la langue |
 | Karaoké en arabe / hébreu | Affichage de droite à gauche non garanti |
