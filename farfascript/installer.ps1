@@ -67,7 +67,7 @@ Ok "Whisper installe"
 
 # --- Application, script DaVinci, demarrage ------------------------------------------
 Titre "2/2 Application, script DaVinci et raccourci"
-foreach ($f in "app.pyw", "bridge.py", "transcribe.py", "watcher.pyw", "icon.ico", "caption-bin.drb",
+foreach ($f in "app.pyw", "interface.py", "scene.py", "bridge.py", "transcribe.py", "watcher.pyw", "icon.ico", "caption-bin.drb",
                "NOTICE-AutoSubs.txt") {
     Copy-Item (Join-Path $src $f) $dest -Force
 }

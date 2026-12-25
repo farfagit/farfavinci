@@ -72,10 +72,11 @@ Ok "SAM 2 installe"
 
 # --- Application, script DaVinci, demarrage ------------------------------------------
 Titre "2/2 Application, script DaVinci et raccourci"
-foreach ($f in "app.pyw", "bridge.py", "mask.py", "masque_ui.py", "watcher.pyw", "icon.ico",
+foreach ($f in "app.pyw", "interface.py", "scene.py", "bridge.py", "mask.py", "watcher.pyw", "icon.ico",
                "NOTICE-AutoSubs.txt") {
     Copy-Item (Join-Path $src $f) $dest -Force
 }
+Remove-Item -Force "$dest\masque_ui.py" -ErrorAction SilentlyContinue   # ancienne interface
 New-Item -ItemType Directory -Force $utility | Out-Null
 Copy-Item (Join-Path $src "$nom.lua") $utility -Force
 Ok "Script installe : Espace de travail > Scripts > $nom"

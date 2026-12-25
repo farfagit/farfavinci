@@ -1,19 +1,25 @@
-"""farfascript - sous-titres automatiques pour DaVinci Resolve gratuit (Whisper sur GPU)."""
+"""farfascript - sous-titres automatiques pour DaVinci Resolve gratuit (Whisper)."""
 import json
 import os
 import subprocess
 import sys
-import threading
 import time
-from tkinter import colorchooser, filedialog, font as tkfont, messagebox
-
-import customtkinter as ctk
+import tkinter as tk
+from tkinter import colorchooser, filedialog, font as tkfont
 
 DOSSIER = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, DOSSIER)
+
+import customtkinter as ctk
+
+import interface as ui
+from scene import Scene, minutes
+
 PYTHON = os.path.join(DOSSIER, "venv", "Scripts", "python.exe")
 TRANSCRIBE = os.path.join(DOSSIER, "transcribe.py")
 TRAVAIL = os.path.join(DOSSIER, "work")
+TIMELINE, FICHIER = "Timeline DaVinci", "Un fichier"
+ANIMES, SIMPLES = "Titres animés", "Sous-titres simples"
 LANGUES = {"Français": "fr", "English": "en", "Español": "es", "Deutsch": "de",
            "Italiano": "it", "Português": "pt", "Nederlands": "nl", "Polski": "pl",
            "Svenska": "sv", "Ελληνικά": "el", "Русский": "ru", "Українська": "uk",
@@ -52,22 +58,6 @@ STYLES = {
                     contour=False, par_mot=False),
 }
 
-# Palette noir / bleu
-FOND = "#07090f"
-CARTE = "#0e131d"
-BORD = "#1c2536"
-CHAMP = "#141b28"
-TEXTE = "#e6ecf7"
-DOUX = "#7d8aa5"
-ACCENT = "#2f7cff"
-ACCENT_SURVOL = "#4d90ff"
-OK = "#3ddc84"
-ERREUR = "#ff5470"
-
-
-def police(taille, gras=False):
-    return ctk.CTkFont(family="Segoe UI", size=taille, weight="bold" if gras else "normal")
-
 
 def lua_chaine(s):
     """Chaîne longue Lua [==[...]==] avec un niveau qui n'apparaît pas dans s."""
@@ -104,95 +94,60 @@ def hex_rgb(h):
     return tuple(int(h[i:i + 2], 16) / 255 for i in (0, 2, 4))
 
 
-class Carte(ctk.CTkFrame):
-    def __init__(self, parent, titre=None, **kw):
-        super().__init__(parent, fg_color=CARTE, corner_radius=14, border_width=1,
-                         border_color=BORD, **kw)
-        if titre:
-            ctk.CTkLabel(self, text=titre.upper(), font=police(11, True),
-                         text_color=DOUX).pack(anchor="w", padx=18, pady=(14, 6))
-
-
-def segment(parent, valeurs, variable, command=None, accent=True, hauteur=34):
-    return ctk.CTkSegmentedButton(
-        parent, values=valeurs, variable=variable, command=command, font=police(13),
-        height=hauteur, fg_color=CHAMP, unselected_color=CHAMP, unselected_hover_color=BORD,
-        selected_color=ACCENT if accent else BORD,
-        selected_hover_color=ACCENT_SURVOL if accent else BORD)
-
-
-def menu(parent, valeurs, variable, largeur=170):
-    return ctk.CTkOptionMenu(
-        parent, values=valeurs, variable=variable, width=largeur, height=32, font=police(13),
-        fg_color=CHAMP, button_color=BORD, button_hover_color=ACCENT,
-        dropdown_fg_color=CARTE, dropdown_hover_color=BORD)
-
-
-def interrupteur(parent, texte, variable):
-    sw = ctk.CTkSwitch(parent, text=texte, variable=variable, onvalue=True, offvalue=False,
-                       font=police(13), text_color=TEXTE, progress_color=ACCENT,
-                       button_color=TEXTE, button_hover_color="#ffffff", fg_color=BORD)
-    sw.select() if variable.get() else sw.deselect()
-    return sw
-
-
-def ligne_reglage(parent, libelle):
-    l = ctk.CTkFrame(parent, fg_color="transparent")
-    l.pack(fill="x", padx=18, pady=4)
-    ctk.CTkLabel(l, text=libelle, font=police(13), text_color=TEXTE).pack(side="left")
-    return l
+class Annule(Exception):
+    pass
 
 
 class FenetrePolices(ctk.CTkToplevel):
     """Choix de police : chaque nom est écrit dans sa propre police, avec recherche."""
 
     def __init__(self, parent, actuelle, choisir):
-        super().__init__(parent, fg_color=FOND)
+        super().__init__(parent, fg_color=ui.FOND)
         self.title("Choisir une police")
         self.geometry("420x560")
         self.transient(parent)
+        self.after(250, lambda: ui.habiller(self))
         self.choisir = choisir
-        self.polices = sorted({f for f in tkfont.families() if not f.startswith("@")},
-                              key=str.lower)
-        self.recherche = ctk.StringVar()
-        ctk.CTkEntry(self, textvariable=self.recherche, placeholder_text="Rechercher…",
-                     height=36, font=police(13), fg_color=CHAMP, border_color=BORD,
-                     text_color=TEXTE).pack(fill="x", padx=14, pady=(14, 8))
-        cadre = ctk.CTkFrame(self, fg_color=CARTE, corner_radius=12, border_width=1,
-                             border_color=BORD)
-        cadre.pack(fill="both", expand=True, padx=14, pady=(0, 14))
+        self.polices = sorted({f for f in tkfont.families() if not f.startswith("@")}, key=str.lower)
+        self.recherche = ui.champ(self, placeholder_text="Rechercher une police")
+        self.recherche.pack(fill="x", padx=16, pady=(16, 10))
+        cadre = ctk.CTkFrame(self, fg_color=ui.PANNEAU, corner_radius=6)
+        cadre.pack(fill="both", expand=True, padx=16, pady=(0, 16))
         # Un widget Text : une ligne par police, chacune avec sa propre fonte (rapide
         # même avec des centaines de polices, contrairement à un bouton par police)
-        import tkinter as tk
-        self.liste = tk.Text(cadre, bg=CARTE, fg=TEXTE, bd=0, highlightthickness=0,
+        self.liste = tk.Text(cadre, bg=ui.PANNEAU, fg=ui.TEXTE, bd=0, highlightthickness=0,
                              cursor="hand2", wrap="none", padx=12, pady=8,
-                             selectbackground=CARTE, inactiveselectbackground=CARTE)
-        barre = ctk.CTkScrollbar(cadre, command=self.liste.yview, button_color=BORD,
-                                 button_hover_color=ACCENT)
+                             selectbackground=ui.PANNEAU, inactiveselectbackground=ui.PANNEAU)
+        barre = ctk.CTkScrollbar(cadre, command=self.liste.yview, button_color=ui.SURVOL,
+                                 button_hover_color=ui.DISCRET)
         self.liste.configure(yscrollcommand=barre.set)
         barre.pack(side="right", fill="y", padx=(0, 4), pady=6)
         self.liste.pack(side="left", fill="both", expand=True, padx=(4, 0), pady=4)
-        self.liste.tag_configure("survol", background=BORD)
-        self.liste.tag_configure("actuelle", foreground=ACCENT_SURVOL)
+        self.liste.tag_configure("survol", background=ui.SURVOL)
+        self.liste.tag_configure("actuelle", foreground=ui.ACCENT)
         self.actuelle = actuelle
-        self.recherche.trace_add("write", lambda *_: self.remplir())
+        self.recherche.bind("<KeyRelease>", lambda _e: self.remplir())
+        self.bind("<Escape>", lambda _e: self.destroy())
         self.remplir()
         self.after(100, self.grab_set)
+        self.after(150, self.recherche.focus)
 
     def remplir(self):
         filtre = self.recherche.get().lower()
         t = self.liste
         t.configure(state="normal")
         t.delete("1.0", "end")
-        for nom in self.polices:
+        for n, nom in enumerate(self.polices):
             if filtre and filtre not in nom.lower():
                 continue
-            tag = "p_" + str(abs(hash(nom)))
+            tag = f"p_{n}"
             t.tag_configure(tag, font=(nom, 15), spacing1=4, spacing3=4)
             tags = (tag, "actuelle") if nom == self.actuelle else (tag,)
             t.insert("end", nom + "\n", tags)
-            t.tag_bind(tag, "<Button-1>", lambda _e, n=nom: self.valider(n))
+            t.tag_bind(tag, "<Button-1>", lambda _e, x=nom: self.valider(x))
             t.tag_bind(tag, "<Enter>", lambda _e, g=tag: self.survol(g))
+        if not filtre and self.actuelle in self.polices:
+            t.see(f"{self.polices.index(self.actuelle) + 1}.0")
         t.configure(state="disabled")
 
     def survol(self, tag):
@@ -207,31 +162,20 @@ class FenetrePolices(ctk.CTkToplevel):
         self.destroy()
 
 
-class App(ctk.CTk):
+class App(ui.Fenetre):
     def __init__(self):
-        super().__init__(fg_color=FOND)
-        ctk.set_appearance_mode("dark")
-        nom = "farfascript"
-        self.title(nom)
-        icone = os.path.join(DOSSIER, "icon.ico")
-        if os.path.exists(icone):
-            # CustomTkinter remet son icône après le démarrage : on repasse derrière
-            self.after(250, lambda: self.iconbitmap(icone))
-        # hauteur adaptée à l'écran (barre des tâches comprise)
-        self.geometry(f"600x{min(820, self.winfo_screenheight() - 120)}")
-        self.minsize(580, 600)
-        self.occupe_flag = False
-
+        super().__init__(hauteur=780)
+        self.processus = None     # transcription en cours
+        self.annule = False
+        self.langue_detectee = None
         self.langue = ctk.StringVar(value="Français")
         self.mode = ctk.StringVar(value="Phrase par phrase")
-        self.source = ctk.StringVar(value="Timeline DaVinci")
-        self.sortie = ctk.StringVar(value="Titres animés")
+        self.source = ctk.StringVar(value=TIMELINE)
+        self.sortie = ctk.StringVar(value=ANIMES)
         self.plage = ctk.StringVar(value="Toute la timeline")
         self.remplacer = ctk.BooleanVar(value=True)
-        self.fichier = ctk.StringVar()
-        self.decalage = ctk.StringVar(value="0")
+        self.fichier = ""
         # style des titres animés
-        self.style_nom = None
         self.police_var = ctk.StringVar(value="Arial Black")
         self.anim = ctk.StringVar(value="Pop")
         self.sens = ctk.StringVar(value="Les deux")
@@ -242,201 +186,220 @@ class App(ctk.CTk):
         self.par_mot = ctk.BooleanVar(value=True)
         self.taille = ctk.DoubleVar(value=0.08)
 
-        racine = ctk.CTkScrollableFrame(self, fg_color="transparent",
-                                        scrollbar_button_color=BORD,
-                                        scrollbar_button_hover_color=ACCENT)
-        self.racine = racine
+        corps = ui.cadre(self)
+        corps.pack(fill="both", expand=True, padx=24, pady=(0, 20))
+        self.reglages = self._reglages(corps)
+        gauche = ui.cadre(corps)
+        gauche.pack(side="left", fill="both", expand=True)
 
-        # --- En-tête (fixe) ------------------------------------------------------
-        tete = ctk.CTkFrame(self, fg_color="transparent")
-        tete.pack(fill="x", padx=20, pady=(16, 0))
-        gauche = ctk.CTkFrame(tete, fg_color="transparent")
-        gauche.pack(side="left")
-        ctk.CTkLabel(gauche, text=nom, font=police(26, True),
-                     text_color=TEXTE).pack(anchor="w")
-        sous_titre = "Sous-titres automatiques"
-        ctk.CTkLabel(gauche, text=sous_titre + "  ·  local  ·  GPU",
-                     font=police(12), text_color=DOUX).pack(anchor="w")
-        pastille = ctk.CTkFrame(tete, fg_color=CHAMP, corner_radius=20)
-        pastille.pack(side="right", pady=6)
-        self.point = ctk.CTkLabel(pastille, text="●", font=police(13), text_color=DOUX)
-        self.point.pack(side="left", padx=(12, 4), pady=5)
-        self.etat_pont = ctk.CTkLabel(pastille, text="Recherche de DaVinci…",
-                                      font=police(12), text_color=DOUX)
-        self.etat_pont.pack(side="left", padx=(0, 14))
+        # --- Pied : suivi du travail --------------------------------------------------
+        self.pied = ui.cadre(gauche, height=64)
+        self.pied.pack_propagate(False)
+        self.actions = ui.cadre(self.pied)
+        self.actions.pack(side="right")
+        self.b_annuler = ui.bouton(self.actions, "Annuler", self.annuler, width=110, height=42)
+        self.b_retour = ui.bouton(self.actions, "Revenir aux réglages", lambda: self.etat("reglages"),
+                                  width=170, height=42)
+        self.suivi = ui.Suivi(self.pied)
+        self.suivi.pack(side="left", fill="both", expand=True, padx=(0, 20), pady=(10, 0))
+        self.scene = Scene(gauche, self.style_apercu)
+        self.scene.pack(fill="both", expand=True)
 
-        # --- Onglets ---------------------------------------------------------------
-        racine.pack(fill="both", expand=True, padx=12, pady=(10, 0))
+        for v in (self.police_var, self.anim, self.sens, self.karaoke, self.kstyle, self.contour,
+                  self.par_mot, self.mode, self.sortie, self.source):
+            v.trace_add("write", lambda *_: self.scene.rejouer())
+        self.appliquer_style("Rebond karaoké")
+        self.adapter()
+        self.etat("reglages")
 
-        # --- Réglages ----------------------------------------------------------
-        reg = Carte(racine, "Transcription")
-        reg.pack(fill="x", padx=8, pady=(18, 12))
-        ctk.CTkLabel(reg, text="Découpage", font=police(13),
-                     text_color=TEXTE).pack(anchor="w", padx=18)
-        segment(reg, list(MODES), self.mode, hauteur=36).pack(fill="x", padx=18, pady=(6, 10))
-        menu(ligne_reglage(reg, "Langue"), list(LANGUES), self.langue).pack(side="right")
-        ctk.CTkFrame(reg, fg_color="transparent", height=10).pack()
+    # -- colonne des réglages --------------------------------------------------------------
+    def _reglages(self, parent):
+        col = ctk.CTkFrame(parent, fg_color=ui.PANNEAU, corner_radius=0, width=368)
+        self.b_lancer = ui.bouton(col, "", self.lancer, principal=True)
+        self.b_lancer.pack(side="bottom", fill="x", padx=20, pady=(12, 20))
+        page = ctk.CTkScrollableFrame(col, fg_color="transparent", corner_radius=0, width=340,
+                                      scrollbar_button_color=ui.SURVOL,
+                                      scrollbar_button_hover_color=ui.DISCRET)
+        page.pack(fill="both", expand=True)
 
-        # --- Source ----------------------------------------------------------------
-        src = Carte(racine, "Source")
-        src.pack(fill="x", padx=8)
-        segment(src, ["Timeline DaVinci", "Fichier vidéo / audio"], self.source,
-                command=self.changer_source, accent=False).pack(fill="x", padx=18, pady=(0, 12))
-        zone = ctk.CTkFrame(src, fg_color="transparent")
-        zone.pack(fill="x", padx=18, pady=(0, 16))
+        def titre(cadre, texte, haut=22):
+            ctk.CTkLabel(cadre, text=texte, font=ui.police(16, titre=True, gras=True),
+                         text_color=ui.TEXTE).pack(anchor="w", padx=(20, 6), pady=(haut, 8))
 
-        self.p_timeline = ctk.CTkFrame(zone, fg_color="transparent")
-        segment(self.p_timeline, ["Sous-titres simples", "Titres animés"], self.sortie,
-                command=lambda _v: self.afficher_style(), accent=False
-                ).pack(fill="x", pady=(0, 10))
-        segment(self.p_timeline, list(PLAGES), self.plage,
-                accent=False).pack(fill="x", pady=(0, 10))
-        interrupteur(self.p_timeline, "Remplacer les anciens sous-titres",
-                     self.remplacer).pack(anchor="w", pady=4)
+        def bloc(cadre, widget, **kw):
+            widget.pack(fill="x", padx=(20, 6), pady=4, **kw)
+            return widget
 
-        self.p_fichier = ctk.CTkFrame(zone, fg_color="transparent")
-        l1 = ctk.CTkFrame(self.p_fichier, fg_color="transparent")
-        l1.pack(fill="x")
-        ctk.CTkEntry(l1, textvariable=self.fichier, placeholder_text="Choisis un fichier…",
-                     height=34, font=police(12), fg_color=CHAMP, border_color=BORD,
-                     text_color=TEXTE).pack(side="left", fill="x", expand=True)
-        ctk.CTkButton(l1, text="Parcourir", width=96, height=34, font=police(13),
-                      fg_color=BORD, hover_color="#26324a", command=self.parcourir
-                      ).pack(side="left", padx=(8, 0))
-        l2 = ctk.CTkFrame(self.p_fichier, fg_color="transparent")
-        l2.pack(fill="x", pady=(10, 0))
-        ctk.CTkLabel(l2, text="Décalage de départ", font=police(13),
-                     text_color=TEXTE).pack(side="left")
-        ctk.CTkLabel(l2, text="ex : 1:30 ou 90", font=police(11),
-                     text_color=DOUX).pack(side="left", padx=8)
-        ctk.CTkEntry(l2, textvariable=self.decalage, width=90, height=32, font=police(13),
-                     fg_color=CHAMP, border_color=BORD, text_color=TEXTE,
-                     justify="center").pack(side="right")
-        self.p_timeline.pack(fill="x")
+        def ligne(cadre, libelle):
+            r = bloc(cadre, ui.cadre(cadre))
+            ctk.CTkLabel(r, text=libelle, font=ui.police(13), text_color=ui.TEXTE).pack(side="left")
+            return r
 
-        # --- Style des titres animés ---------------------------------------------
-        self.c_style = Carte(racine, "Style des titres animés")
-        grille = ctk.CTkFrame(self.c_style, fg_color="transparent")
-        grille.pack(fill="x", padx=14, pady=(0, 10))
+        # --- Source
+        titre(page, "Source", 16)
+        bloc(page, ui.segment(page, [TIMELINE, FICHIER], self.source, lambda _v: self.adapter()))
+        zone = ui.cadre(page)
+        zone.pack(fill="x")
+        self.p_timeline = ui.cadre(zone)
+        ui.menu(ligne(self.p_timeline, "Partie à sous-titrer"), list(PLAGES), self.plage).pack(side="right")
+        self.p_fichier = ui.cadre(zone)
+        self.b_fichier = bloc(self.p_fichier, ui.bouton(self.p_fichier, "Choisir une vidéo ou un son…",
+                                                        self.parcourir, anchor="w"))
+        r = ligne(self.p_fichier, "Décalage de départ")
+        self.decalage = ui.champ(r, width=168, placeholder_text="1:30 ou 90 secondes")
+        self.decalage.pack(side="right")
+        ui.menu(ligne(page, "Langue parlée"), list(LANGUES), self.langue).pack(side="right")
+
+        # --- Texte
+        titre(page, "Découpage")
+        bloc(page, ui.segment(page, list(MODES), self.mode))
+        self.p_sortie = ui.cadre(page)
+        self.p_sortie.pack(fill="x")
+        titre(self.p_sortie, "Rendu dans DaVinci")
+        bloc(self.p_sortie, ui.segment(self.p_sortie, [ANIMES, SIMPLES], self.sortie, lambda _v: self.adapter()))
+        bloc(self.p_sortie, ui.case(self.p_sortie, "Remplacer les sous-titres précédents", self.remplacer))
+
+        # --- Style des titres animés
+        self.p_style = s = ui.cadre(page)
+        titre(s, "Style")
+        grille = bloc(s, ui.cadre(s))
         self.cartes_style = {}
         for i, (nom, st) in enumerate(STYLES.items()):
-            b = ctk.CTkButton(grille, text=nom, height=54, corner_radius=10, font=police(14, True),
-                              fg_color=CHAMP, hover_color=BORD, border_width=2,
-                              border_color=CHAMP, text_color=st["couleur"] if st["karaoke"] else TEXTE,
+            b = ctk.CTkButton(grille, text=nom, height=48, corner_radius=6, border_width=2,
+                              font=ctk.CTkFont(family=st["police"], size=14), fg_color=ui.CHAMP,
+                              hover_color=ui.SURVOL, border_color=ui.CHAMP, text_color=ui.TEXTE,
                               command=lambda n=nom: self.appliquer_style(n))
-            b.grid(row=i // 3, column=i % 3, padx=4, pady=4, sticky="ew")
-            grille.grid_columnconfigure(i % 3, weight=1)
+            b.grid(row=i // 2, column=i % 2, padx=(0, 6) if i % 2 == 0 else 0, pady=3, sticky="ew")
+            grille.grid_columnconfigure(i % 2, weight=1, uniform="style")
             self.cartes_style[nom] = b
-
-        self.b_police = ctk.CTkButton(
-            ligne_reglage(self.c_style, "Police"), text="", width=240, height=36,
-            fg_color=CHAMP, hover_color=BORD, border_width=1, border_color=BORD,
-            text_color=TEXTE, anchor="w", command=self.ouvrir_polices)
+        self.b_police = ui.bouton(ligne(s, "Police"), "", self.ouvrir_polices, width=168, anchor="w")
         self.b_police.pack(side="right")
         self.police_var.trace_add("write", lambda *_: self.maj_bouton_police())
-        ctk.CTkLabel(self.c_style, text="Animation", font=police(13),
-                     text_color=TEXTE).pack(anchor="w", padx=18, pady=(8, 0))
-        segment(self.c_style, ANIMATIONS, self.anim).pack(fill="x", padx=18, pady=(6, 8))
-        menu(ligne_reglage(self.c_style, "Quand"), list(SENS), self.sens).pack(side="right")
-        lt = ligne_reglage(self.c_style, "Taille du texte")
-        self.l_taille = ctk.CTkLabel(lt, text="", width=40, font=police(12), text_color=DOUX)
+        r = ligne(s, "Taille")
+        self.l_taille = ctk.CTkLabel(r, text="", width=46, font=ui.police(13, titre=True),
+                                     text_color=ui.DOUX, anchor="e")
         self.l_taille.pack(side="right")
-        ctk.CTkSlider(lt, from_=0.04, to=0.14, variable=self.taille, width=180,
-                      progress_color=ACCENT, button_color=TEXTE, button_hover_color="#ffffff",
-                      fg_color=BORD, command=lambda _v: self.maj_taille()).pack(side="right", padx=8)
+        ctk.CTkSlider(r, from_=0.04, to=0.14, variable=self.taille, width=122, height=16,
+                      progress_color=ui.ACCENT, button_color=ui.TEXTE, button_hover_color="#ffffff",
+                      fg_color=ui.CHAMP, command=lambda _v: self.maj_taille()).pack(side="right")
         self.maj_taille()
-        lo = ctk.CTkFrame(self.c_style, fg_color="transparent")
-        lo.pack(fill="x", padx=18, pady=(8, 0))
-        self.sw_par_mot = interrupteur(lo, "Animer chaque mot", self.par_mot)
-        self.sw_par_mot.pack(side="left")
-        self.sw_contour = interrupteur(lo, "Contour des lettres", self.contour)
-        self.sw_contour.pack(side="right")
+        bloc(s, ui.case(s, "Contour noir autour des lettres", self.contour))
 
-        lk = ctk.CTkFrame(self.c_style, fg_color="transparent")
-        lk.pack(fill="x", padx=18, pady=(12, 4))
-        self.sw_karaoke = interrupteur(lk, "Karaoké (la couleur suit la voix)", self.karaoke)
-        self.sw_karaoke.pack(side="left")
-        self.b_couleur = ctk.CTkButton(lk, text="", width=44, height=28, corner_radius=8,
-                                       fg_color=self.couleur, hover_color=self.couleur,
-                                       border_width=2, border_color=BORD,
-                                       command=self.choisir_couleur)
+        titre(s, "Animation")
+        ui.menu(ligne(s, "Mouvement"), ANIMATIONS, self.anim, lambda _v: self.adapter()).pack(side="right")
+        self.m_sens = ui.menu(ligne(s, "Moment"), list(SENS), self.sens)
+        self.m_sens.pack(side="right")
+        self.c_par_mot = bloc(s, ui.case(s, "Animer chaque mot séparément", self.par_mot))
+
+        titre(s, "Karaoké")
+        bloc(s, ui.case(s, "Mettre en valeur le mot prononcé", self.karaoke, self.adapter))
+        self.m_effet = ui.menu(ligne(s, "Effet"), list(KARAOKE), self.kstyle)
+        self.m_effet.pack(side="right")
+        self.b_couleur = ui.bouton(ligne(s, "Couleur"), "", self.choisir_couleur, width=168)
         self.b_couleur.pack(side="right")
-        menu(ligne_reglage(self.c_style, "Effet karaoké"), list(KARAOKE),
-             self.kstyle).pack(side="right")
-        ctk.CTkFrame(self.c_style, fg_color="transparent", height=12).pack()
-        self.ancre_style = ctk.CTkFrame(racine, fg_color="transparent", height=0)
-        self.ancre_style.pack(fill="x")
+        return col
 
-        # --- Action + progression (fixe en bas) ------------------------------------
-        bas = ctk.CTkFrame(self, fg_color=FOND)
-        # collé en bas et placé avant le contenu : le bouton reste visible même si
-        # la fenêtre est plus petite que le contenu (le contenu défile au-dessus)
-        bas.pack(side="bottom", fill="x", padx=20, pady=(8, 16))
-        racine.pack_forget()  # replacé après la barre du bas dans l'ordre d'emballage
-        racine.pack(fill="both", expand=True, padx=12, pady=(10, 0))
-        self.bas = bas
-        self.bouton = ctk.CTkButton(
-            bas, text="Sous-titrer la timeline", height=50, corner_radius=12,
-            font=police(16, True), fg_color=ACCENT, hover_color=ACCENT_SURVOL,
-            text_color="#ffffff", command=self.lancer)
-        self.bouton.pack(fill="x", pady=(0, 12))
-        self.barre = ctk.CTkProgressBar(bas, height=6, corner_radius=3,
-                                        fg_color=CHAMP, progress_color=ACCENT)
-        self.barre.set(0)
-        self.barre.pack(fill="x")
-        self.statut = ctk.CTkLabel(bas, text="Prêt.", font=police(12), text_color=DOUX,
-                                   wraplength=540, justify="left", anchor="w")
-        self.statut.pack(fill="x", pady=(8, 0))
-
-
-        self.appliquer_style("Rebond karaoké")
-        self.afficher_style()
-        threading.Thread(target=self.surveiller_pont, daemon=True).start()
-
-    # -- interface ----------------------------------------------------------------
-    def changer_source(self, valeur):
-        timeline = valeur == "Timeline DaVinci"
+    def adapter(self):
+        """Montre seulement les réglages qui servent avec les choix actuels."""
+        timeline = self.source.get() == TIMELINE
         self.p_timeline.pack_forget()
         self.p_fichier.pack_forget()
         (self.p_timeline if timeline else self.p_fichier).pack(fill="x")
-        self.afficher_style()
-
-    def anime(self):
-        return self.source.get() == "Timeline DaVinci" and self.sortie.get() == "Titres animés"
-
-    def afficher_style(self):
-        self.c_style.pack_forget()
+        self.p_sortie.pack_forget()
+        self.p_style.pack_forget()
+        if timeline:
+            self.p_sortie.pack(fill="x")
         if self.anime():
-            self.c_style.pack(fill="x", padx=8, pady=(12, 4), before=self.ancre_style)
-        if self.source.get() != "Timeline DaVinci":
-            texte = "Créer le fichier .srt"
-        elif self.anime():
-            texte = "Créer les titres animés"
+            self.p_style.pack(fill="x", pady=(0, 16))
+        bouge = self.anim.get() != "Aucune"
+        for w in (self.m_sens, self.c_par_mot):
+            w.configure(state="normal" if bouge else "disabled")
+        chante = self.karaoke.get()
+        self.m_effet.configure(state="normal" if chante else "disabled")
+        self.b_couleur.configure(state="normal" if chante else "disabled",
+                                 fg_color=self.couleur if chante else ui.CHAMP)
+        self.b_lancer.configure(text="Sous-titrer la timeline" if timeline else "Créer le fichier .srt")
+        self.maj_lancer()
+
+    def maj_lancer(self):
+        possible = self.relie is not False if self.source.get() == TIMELINE else bool(self.fichier)
+        self.b_lancer.configure(state="normal" if possible else "disabled",
+                                fg_color=ui.ACCENT if possible else ui.CHAMP)
+        if self.etat_nom == "reglages":
+            if self.source.get() == TIMELINE and self.relie is False:
+                self.dire("Ouvre DaVinci pour sous-titrer une timeline",
+                                "Puis clique sur Espace de travail > Scripts > farfascript")
+            else:
+                self.dire("")
+
+    etat_nom = None
+
+    def dire(self, titre, detail="", couleur=ui.TEXTE):
+        """Message du pied ; sans rien à dire, l'aperçu prend toute la hauteur."""
+        self.suivi.dire(titre, detail, couleur)
+        if titre or self.etat_nom != "reglages":
+            self.pied.pack(side="bottom", fill="x", pady=(12, 0), before=self.scene)
         else:
-            texte = "Sous-titrer la timeline"
-        self.bouton.configure(text=texte)
+            self.pied.pack_forget()
+
+    def pont_change(self):
+        self.maj_lancer()
+
+    def etat(self, nom):
+        """reglages, travail ou fini. Pendant le travail, la scène prend toute la largeur."""
+        self.etat_nom = nom
+        self.occupe = nom == "travail"
+        self.b_annuler.pack_forget()
+        self.b_retour.pack_forget()
+        if nom == "reglages":
+            self.reglages.pack(side="right", fill="y", padx=(20, 0), before=self.scene.master)
+            self.scene.changer("apercu")
+            self.maj_lancer()
+        else:
+            self.reglages.pack_forget()
+            (self.b_annuler if nom == "travail" else self.b_retour).pack()
+
+    # -- style --------------------------------------------------------------------------------
+    def anime(self):
+        return self.source.get() == TIMELINE and self.sortie.get() == ANIMES
+
+    def style_apercu(self):
+        """Réglages lus en continu par l'aperçu."""
+        mode = MODES[self.mode.get()]
+        if not self.anime():
+            return dict(police="Arial", graisse="normal", taille=0.05, anim="Aucune", sens=0, karaoke=False,
+                        effet="", couleur="#ffffff", contour=True, par_mot=False, mode=mode,
+                        legende="Aperçu. L'apparence des sous-titres simples se règle dans DaVinci.")
+        p = self.police_var.get()
+        return dict(police=p, graisse="normal" if self.epaisse(p) else "bold", taille=self.taille.get(),
+                    anim=self.anim.get(), sens=SENS[self.sens.get()], karaoke=self.karaoke.get(),
+                    effet=self.kstyle.get(), couleur=self.couleur, contour=self.contour.get(),
+                    par_mot=self.par_mot.get(), mode=mode,
+                    legende="Aperçu du style. Le rendu final dans DaVinci peut varier légèrement.")
+
+    @staticmethod
+    def epaisse(p):
+        return any(k in p for k in ("Black", "Impact", "Bold", "Heavy"))
 
     def appliquer_style(self, nom):
         st = STYLES[nom]
-        self.style_nom = nom
         self.police_var.set(st["police"])
         self.anim.set(st["anim"])
         self.sens.set(st["sens"])
         self.karaoke.set(st["karaoke"])
-        self.sw_karaoke.select() if st["karaoke"] else self.sw_karaoke.deselect()
         self.kstyle.set(st["kstyle"])
         self.mode.set(st["affichage"])
-        self.definir_couleur(st["couleur"])
-        for var, sw, val in ((self.contour, self.sw_contour, st["contour"]),
-                             (self.par_mot, self.sw_par_mot, st["par_mot"])):
-            var.set(val)
-            sw.select() if val else sw.deselect()
+        self.contour.set(st["contour"])
+        self.par_mot.set(st["par_mot"])
+        self.couleur = st["couleur"]
         for n, b in self.cartes_style.items():
-            b.configure(border_color=ACCENT if n == nom else CHAMP)
+            b.configure(border_color=ui.ACCENT if n == nom else ui.CHAMP)
+        self.adapter()
 
     def maj_bouton_police(self):
         nom = self.police_var.get()
-        self.b_police.configure(text=f"  {nom}", font=ctk.CTkFont(family=nom, size=15))
+        self.b_police.configure(text=nom if len(nom) < 20 else nom[:18] + "…",
+                                font=ctk.CTkFont(family=nom, size=14))
 
     def ouvrir_polices(self):
         FenetrePolices(self, self.police_var.get(), self.police_var.set)
@@ -444,28 +407,24 @@ class App(ctk.CTk):
     def maj_taille(self):
         self.l_taille.configure(text=f"{round(self.taille.get() / 0.08 * 100)} %")
 
-    def definir_couleur(self, c):
-        self.couleur = c
-        self.b_couleur.configure(fg_color=c, hover_color=c)
-
     def choisir_couleur(self):
-        c = colorchooser.askcolor(color=self.couleur, title="Couleur du karaoké")[1]
+        c = colorchooser.askcolor(color=self.couleur, title="Couleur du mot prononcé")[1]
         if c:
-            self.definir_couleur(c)
+            self.couleur = c
+            self.adapter()
 
     def reglages_modele(self):
         """Réglages du modèle Fusion (noms des entrées du macro AutoSubs)."""
         p = self.police_var.get().strip() or "Arial Black"
         # japonais, chinois... : police qui contient les caractères (sinon carrés vides)
-        lang = getattr(self, "langue_detectee", None) or LANGUES[self.langue.get()]
+        lang = self.langue_detectee or LANGUES[self.langue.get()]
         if lang in POLICE_LANGUE and p not in POLICE_LANGUE.values():
             p = POLICE_LANGUE[lang]
-        epais = any(k in p for k in ("Black", "Impact", "Bold", "Heavy"))
         r, g, b = hex_rgb(self.couleur)
         anim = self.anim.get()
         return {
             "Font": p,
-            "Style": "Regular" if epais else "Bold",
+            "Style": "Regular" if self.epaisse(p) else "Bold",
             "TextSize": round(self.taille.get(), 3),
             "WrapEnabled": 1,  # retour à la ligne : évite le texte coupé hors écran
             "WrapBoxWidth": 0.85,
@@ -490,167 +449,177 @@ class App(ctk.CTk):
             ("Vidéo / audio", "*.mp4 *.mov *.mkv *.avi *.mxf *.wav *.mp3 *.m4a *.flac *.aac"),
             ("Tous les fichiers", "*.*")])
         if p:
-            self.fichier.set(p)
+            self.fichier = p
+            nom = os.path.basename(p)
+            self.b_fichier.configure(text=nom if len(nom) < 42 else nom[:26] + "…" + nom[-14:])
+            self.maj_lancer()
 
-    def msg(self, texte, pct=None, couleur=DOUX):
-        def f():
-            self.statut.configure(text=texte, text_color=couleur)
-            if pct is not None:
-                self.barre.set(pct / 100)
-        self.after(0, f)
-
-    def occupe(self, oui):
-        self.occupe_flag = oui
-        self.after(0, lambda: self.bouton.configure(
-            state="disabled" if oui else "normal",
-            fg_color=BORD if oui else ACCENT))
-
-    def pont(self, connecte, texte):
-        self.after(0, lambda: (self.point.configure(text_color=OK if connecte else DOUX),
-                               self.etat_pont.configure(text=texte,
-                                                        text_color=TEXTE if connecte else DOUX)))
-
-    def surveiller_pont(self):
-        import bridge
-        while True:
-            if not self.occupe_flag:
-                try:
-                    info = bridge.envoyer("ping", timeout=6)
-                    self.pont(True, f"{info.get('timeline')}  ·  {info.get('fps')} i/s")
-                except Exception:
-                    self.pont(False, "Pont DaVinci non lancé")
-            time.sleep(5)
-
+    # -- travail ----------------------------------------------------------------------------------
     def lancer(self):
-        if self.source.get() == "Timeline DaVinci":
-            self.lancer_timeline()
+        self.annule = False
+        self.scene.recommencer()
+        self.etat("travail")
+        self.b_annuler.configure(state="disabled")
+        if self.source.get() == TIMELINE:
+            self._etape("attente", "Liaison avec DaVinci")
+            self.fond(self._timeline)
         else:
-            self.lancer_fichier()
+            self.fond(self._fichier, self.fichier, self.secondes(self.decalage.get()))
 
-    # -- transcription ----------------------------------------------------------
-    def transcrire(self, src, srt, decalage, base=0, plage=100):
+    @staticmethod
+    def secondes(texte):
+        """« 1:30 » ou « 90 » -> 90.0"""
+        s = 0.0
+        try:
+            for part in texte.replace(",", ".").split(":"):
+                s = s * 60 + float(part or 0)
+        except ValueError:
+            return 0.0
+        return s
+
+    def annuler(self):
+        self.annule = True
+        self.b_annuler.configure(state="disabled")
+        self.dire("Annulation…")
+        if self.processus:
+            self.processus.terminate()
+
+    def destroy(self):
+        if self.processus and self.processus.poll() is None:
+            self.processus.terminate()
+        super().destroy()
+
+    def _etape(self, mode, titre, detail=""):
+        self.scene.changer(mode)
+        self.dire(titre, detail)
+
+    def _avancer(self, titre, part, detail=""):
+        self.scene.part = part
+        self.suivi.avancer(titre, part, detail)
+
+    def _ecouter(self, cle, valeur):
+        """Une ligne d'avancement de transcribe.py."""
+        sc = self.scene
+        if cle == "ONDE":
+            sc.niveaux, sc.duree = valeur["niveaux"], valeur["duree"]
+        elif cle == "LANGUE":
+            sc.changer("ecoute")
+            self.dire("Transcription", "Première phrase dans un instant.")
+        elif cle == "SEGMENT":
+            sc.ajouter(valeur)
+        elif cle == "PROGRES":
+            n = len(sc.phrases)
+            detail = f"{minutes(valeur / 100 * sc.duree)} sur {minutes(sc.duree)}" if sc.duree else ""
+            self._avancer("Transcription", valeur / 100, detail + (f"  ·  {n} phrase{'s' if n > 1 else ''}" if n else ""))
+
+    def transcrire(self, src, srt, decalage):
         self.langue_detectee = None
+        if ui.lire_cle():
+            self.ui(self._etape, "attente", "Transcription chez OpenAI", "Le texte arrive d'un seul coup, à la fin.")
+        else:
+            self.ui(self._etape, "attente", "Préparation de Whisper",
+                    "Le tout premier lancement télécharge le modèle (3 Go).")
         cmd = [PYTHON, TRANSCRIBE, src, srt, "--langue", LANGUES[self.langue.get()],
                "--decalage", str(decalage), "--mode", MODES[self.mode.get()]]
         if self.anime():
             cmd += ["--max-car", "30"]  # lignes plus courtes pour les gros titres animés
-        env =dict(os.environ, HF_HUB_DISABLE_SYMLINKS_WARNING="1")
-        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                             encoding="utf-8", errors="replace", env=env,
-                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        env = dict(os.environ, HF_HUB_DISABLE_SYMLINKS_WARNING="1", PYTHONIOENCODING="utf-8")
+        p = self.processus = subprocess.Popen(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+            errors="replace", env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        self.ui(self.b_annuler.configure, state="normal")
         fin = ""
         for ligne in p.stdout:
-            fin = ligne.strip() or fin
-            if ligne.startswith("LANGUE"):
-                self.langue_detectee = ligne.split()[1]
-            if ligne.startswith("PROGRES"):
-                v = int(ligne.split()[1])
-                self.msg(f"Transcription  ·  {v} %", base + v * plage / 100)
+            cle, _, valeur = ligne.strip().partition(" ")
+            if cle in ("ONDE", "SEGMENT", "PROGRES"):
+                self.ui(self._ecouter, cle, json.loads(valeur))
+            elif cle == "LANGUE":
+                self.langue_detectee = valeur
+                self.ui(self._ecouter, cle, valeur)
+            else:
+                fin = ligne.strip() or fin
         p.wait()
+        self.ui(self.b_annuler.configure, state="disabled")
+        if self.annule:
+            raise Annule
         if p.returncode != 0 or not os.path.exists(srt):
-            raise RuntimeError(fin or "Transcription échouée")
+            raise RuntimeError(fin or "La transcription a échoué")
 
-    # -- mode fichier -------------------------------------------------------------
-    def lancer_fichier(self):
-        src = self.fichier.get()
-        if not os.path.isfile(src):
-            messagebox.showwarning("farfascript", "Choisis d'abord un fichier.")
-            return
-        sec = 0.0
+    def _fin(self, titre, detail="", couleur=ui.TEXTE):
+        if self.scene.phrases:
+            self.scene.changer("fini")
+            self.scene.choix = 0
+            self.etat("fini")
+        else:
+            self.etat("reglages")
+        self.dire(titre, detail, couleur)
+
+    def _echec(self, e):
+        if isinstance(e, Annule):
+            self.etat("reglages")
+        else:
+            self._fin("Ça n'a pas marché", str(e), ui.ERREUR)
+
+    def _fichier(self, src, decalage):
+        srt = os.path.splitext(src)[0] + ".srt"
         try:
-            for part in self.decalage.get().replace(",", ".").split(":"):
-                sec = sec * 60 + float(part or 0)
-        except ValueError:
-            sec = 0.0
-        self.occupe(True)
-        self.msg("Chargement du modèle…", 0)
+            self.transcrire(src, srt, decalage)
+            self.ui(self._fin, "Fichier de sous-titres créé", srt)
+            subprocess.Popen(["explorer", "/select,", os.path.normpath(srt)])
+        except Exception as e:
+            self.ui(self._echec, e)
 
-        def t():
-            srt = os.path.splitext(src)[0] + ".srt"
-            try:
-                self.transcrire(src, srt, sec)
-                self.msg("Terminé  ·  " + srt, 100, OK)
-                subprocess.Popen(["explorer", "/select,", os.path.normpath(srt)])
-            except Exception as e:
-                self.msg("Erreur : " + str(e), couleur=ERREUR)
-            self.occupe(False)
-        threading.Thread(target=t, daemon=True).start()
-
-    # -- mode timeline DaVinci ---------------------------------------------------------
-    def lancer_timeline(self):
-        self.occupe(True)
-        self.msg("Connexion à DaVinci…", 0)
-        threading.Thread(target=self.travail_timeline, daemon=True).start()
-
-    def travail_timeline(self):
+    def _timeline(self):
         import bridge
         try:
             bridge.envoyer("ping")
-            self.msg("Rendu de l'audio de la timeline…", 4)
+            self.ui(self._etape, "export", "DaVinci exporte le son")
             os.makedirs(TRAVAIL, exist_ok=True)
-            rendu = bridge.envoyer("render_audio", timeout=3600, dir=TRAVAIL,
-                                   range=PLAGES[self.plage.get()])
+            rendu = bridge.envoyer("render_audio", timeout=3600, dir=TRAVAIL, range=PLAGES[self.plage.get()],
+                                   sur_progres=lambda v: self.ui(self._avancer, "DaVinci exporte le son", v))
             decalage = float(rendu.get("decalage", 0))
             # nom unique : DaVinci réutilise un SRT déjà importé sous le même chemin
             base = os.path.join(TRAVAIL, f"sous_titres_{MODES[self.mode.get()]}_{int(time.time())}")
             srt = base + ".srt"
-            self.msg("Chargement du modèle…", 10)
-            self.transcrire(rendu["fichier"], srt, decalage, base=10, plage=80)
-
+            self.transcrire(rendu["fichier"], srt, decalage)
             if self.anime():
-                self.msg("Création des titres animés dans DaVinci…", 92)
-                with open(base + ".json", encoding="utf-8") as f:
-                    captions = json.load(f)
-                # un titre reste affiché jusqu'au suivant si la pause est courte
-                for c, suivant in zip(captions, captions[1:]):
-                    if 0 < suivant["s"] - c["e"] < 0.6:
-                        c["e"] = suivant["s"]
-                donnees = base + "_titres.lua"
-                ecrire_donnees_lua(donnees, captions, self.reglages_modele(), self.remplacer.get(),
-                                   anim=self.anim.get())
-                res = bridge.envoyer("add_captions", timeout=900, data=donnees)
-                if res.get("rates", "0") != "0":
-                    self.msg(f"{res.get('poses')} titres posés, {res.get('rates')} en échec : "
-                             f"{res.get('erreur_titre')}", 100, ERREUR)
-                else:
-                    self.msg(f"Terminé  ·  {res.get('poses')} titres animés sur la piste vidéo 3 « Sous-titres »",
-                             100, OK)
+                self._poser_titres(bridge, base)
             else:
-                self.msg("Ajout des sous-titres dans DaVinci…", 97)
+                self.ui(self._etape, "pose", "Pose des sous-titres dans DaVinci")
                 res = bridge.envoyer("add_srt", timeout=120, srt=srt,
                                      remplacer="1" if self.remplacer.get() else "0")
                 n = res.get("clips_sous_titres", "0")
                 if n == "0":
-                    self.msg("Le fichier est dans le Media Pool : glisse-le sur une piste "
-                             "de sous-titres.  (" + srt + ")", 100, ERREUR)
+                    self.ui(self._fin, "Il reste un geste à faire dans DaVinci",
+                            f"Glisse {os.path.basename(srt)} du chutier vers une piste de sous-titres.", ui.ERREUR)
                 else:
-                    self.msg(f"Terminé  ·  {n} sous-titres ajoutés à la timeline", 100, OK)
+                    self.ui(self._fin, f"{n} sous-titres posés sur la timeline",
+                            "Fais défiler les phrases avec la molette, ou clique sur l'onde.")
         except Exception as e:
-            self.msg("Erreur : " + str(e), couleur=ERREUR)
-        self.occupe(False)
+            self.ui(self._echec, e)
 
-
-def deja_ouverte(port):
-    """Une seule fenêtre : si le port est pris, l'application tourne déjà."""
-    import socket
-    global _verrou
-    _verrou = socket.socket()
-    try:
-        _verrou.bind(("127.0.0.1", port))
-        return False
-    except OSError:
-        return True
+    def _poser_titres(self, bridge, base):
+        titre = "Pose des titres dans DaVinci"
+        self.ui(self._etape, "pose", titre)
+        with open(base + ".json", encoding="utf-8") as f:
+            captions = json.load(f)
+        # un titre reste affiché jusqu'au suivant si la pause est courte
+        for c, suivant in zip(captions, captions[1:]):
+            if 0 < suivant["s"] - c["e"] < 0.6:
+                c["e"] = suivant["s"]
+        donnees = base + "_titres.lua"
+        ecrire_donnees_lua(donnees, captions, self.reglages_modele(), self.remplacer.get(),
+                           anim=self.anim.get())
+        n = len(captions)
+        res = bridge.envoyer("add_captions", timeout=900, data=donnees,
+                             sur_progres=lambda v: self.ui(self._avancer, titre, v, f"Titre {round(v * n)} sur {n}"))
+        if res.get("rates", "0") != "0":
+            self.ui(self._fin, f"{res.get('poses')} titres posés, {res.get('rates')} en échec",
+                    res.get("erreur_titre", ""), ui.ERREUR)
+        else:
+            self.ui(self._fin, f"{res.get('poses')} titres posés sur la piste vidéo 3",
+                    "Fais défiler les phrases avec la molette, ou clique sur l'onde.")
 
 
 if __name__ == "__main__":
-    if deja_ouverte(47823):
-        sys.exit(0)
-    if not os.path.exists(PYTHON):
-        messagebox.showerror("farfascript", "Installation manquante : lance Installer.bat")
-        sys.exit(1)
-    try:  # icône propre dans la barre des tâches (au lieu de celle de Python)
-        import ctypes
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Farfatechs.farfascript")
-    except Exception:
-        pass
-    App().mainloop()
+    ui.demarrer(App, 47823, PYTHON)

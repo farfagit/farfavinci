@@ -3,9 +3,11 @@
 
   Menu Espace de travail > Scripts > farfascript : démarre ce pont résident et
   ouvre l'application farfascript. L'application lui envoie des demandes par
-  fichier (request.lua) et lit les réponses dans Fusion.prefs.
+  fichier (request.lua) et lit les réponses dans le dossier bridge.
   Principe repris d'AutoSubs (MIT) : le Lua de Resolve gratuit n'a ni io ni
-  os.execute, mais loadfile, bmd.* et fusion:SetPrefs fonctionnent.
+  os.execute, et depuis 21.1.2 ni loadfile ni fusion:SavePrefs. Il reste
+  fusion:OpenFile. Avant 21.1.2, les réponses passent par Fusion.prefs.
+  Ne jamais lire fusion.UIManager : cela ouvre la fenêtre d'achat de Studio.
 ]]
 ---@diagnostic disable: undefined-global
 
@@ -32,18 +34,51 @@ local function base64(data)
     end) .. ({ "", "==", "=" })[#data % 3 + 1])
 end
 
-local function ecrire_pref(cle, valeur)
-    for _ = 1, 5 do
-        local ok = pcall(function()
-            fusion:SetPrefs(NS .. cle, valeur)
-            fusion:SavePrefs()
-        end)
-        if ok then return end
-        bmd.wait(0.05)
+local RESOLVE = rawget(_G, "resolve") or (rawget(_G, "Resolve") and Resolve())
+local fusion = rawget(_G, "fusion") or rawget(_G, "fu") or RESOLVE:Fusion()
+local compiler = rawget(_G, "loadstring") or load
+
+-- loadfile, ou son équivalent avec fusion:OpenFile (lignes de 65535 octets au plus)
+local function charger(chemin)
+    if rawget(_G, "loadfile") then return loadfile(chemin) end
+    local f = fusion:OpenFile(chemin, 1)  -- 1 = lecture
+    if not f then return nil, "ouverture impossible : " .. chemin end
+    local morceaux = {}
+    local ligne = f:ReadLine()
+    while type(ligne) == "string" do
+        morceaux[#morceaux + 1] = ligne
+        ligne = f:ReadLine()
     end
+    f:Close()
+    return compiler(table.concat(morceaux))
 end
 
-local RESOLVE = rawget(_G, "resolve") or (rawget(_G, "Resolve") and Resolve())
+-- Transmet une valeur à l'application : Fusion.prefs, ou bridge\<cle>.txt sans SavePrefs
+local function publier(cle, valeur)
+    local err
+    for _ = 1, 5 do
+        local ok, e = pcall(function()
+            if type(fusion.SavePrefs) == "function" then
+                fusion:SetPrefs(NS .. cle, valeur)
+                fusion:SavePrefs()
+            else
+                local f = fusion:OpenFile(MAILBOX .. "\\" .. cle .. ".txt", 2)  -- 2 = écriture
+                if not f then error("écriture impossible dans " .. MAILBOX) end
+                f:WriteLine(valeur)
+                f:Close()
+            end
+        end)
+        if ok then return end
+        err = e
+        bmd.wait(0.05)
+    end
+    print("[farfascript] Erreur : " .. tostring(err))
+end
+
+-- Avancement (0 à 1) de la demande en cours, dessiné par l'application
+local function avancer(req, part)
+    publier("FSProgres", req.id .. ":" .. string.format("%.3f", part))
+end
 
 local function contexte()
     if not RESOLVE then error("Objet DaVinci introuvable") end
@@ -160,6 +195,7 @@ function commandes.render_audio(req)
                 if js ~= "Complete" then error("Rendu audio : " .. js) end
                 break
             end
+            avancer(req, (tonumber(st.CompletionPercentage) or 0) / 100)
             if os.time() - t0 > 3600 then error("Rendu audio trop long") end
             bmd.wait(0.5)
         end
@@ -335,7 +371,7 @@ end
 
 function commandes.add_captions(req)
     local projet, timeline = contexte()
-    local chunk, err = loadfile(req.data)
+    local chunk, err = charger(req.data)
     if not chunk then error("Données illisibles : " .. tostring(err)) end
     local data = chunk()
     local pool = projet:GetMediaPool()
@@ -391,10 +427,11 @@ function commandes.add_captions(req)
             if cls then pcall(cls.SetInput, cls, "Text", caps[i].t) end
             local setter = tool:GetData("SetInputValues")
             if setter and setter ~= "" and data.reglages then
-                loadstring(setter)()(comp, tool, data.reglages)
+                compiler(setter)()(comp, tool, data.reglages)
             end
             naturaliser(comp, tool, data.anim)
         end)
+        if i % 5 == 0 then avancer(req, i / #liste) end
         if ok then poses = poses + 1 else
             rates = rates + 1
             premiere_erreur = premiere_erreur or tostring(e)
@@ -440,7 +477,7 @@ local function repondre(id, resultat)
     for k, v in pairs(resultat) do
         lignes[#lignes + 1] = k .. "=" .. tostring(v):gsub("[\r\n]+", " ")
     end
-    ecrire_pref("FSReply", id .. ":" .. base64(table.concat(lignes, "\n")))
+    publier("FSReply", id .. ":" .. base64(table.concat(lignes, "\n")))
 end
 
 local function main()
@@ -449,7 +486,7 @@ local function main()
     bmd.wait(0.3)
     -- Signal de démarrage : le surveillant (watcher.pyw) lance alors l'application
     -- signal de démarrage : le surveillant (watcher.pyw) ouvre l'application
-    ecrire_pref("FSStart", jeton)
+    publier("FSStart", jeton)
     print("[farfascript] Pont démarré. Tu peux utiliser l'application farfascript.")
     local tick = 0
     while true do
@@ -462,12 +499,12 @@ local function main()
             end
         end
         if bmd.fileexists(REQUEST) then
-            local chunk = loadfile(REQUEST)
+            local chunk = charger(REQUEST)
             local ok, req = false, nil
             if chunk then ok, req = pcall(chunk) end
             if ok and type(req) == "table" and req.id and req.id ~= FARFASCRIPT_LAST then
                 FARFASCRIPT_LAST = req.id
-                ecrire_pref("FSAck", req.id)
+                publier("FSAck", req.id)
                 local fn = commandes[req.cmd]
                 local reussi, res = pcall(function()
                     if not fn then error("Commande inconnue : " .. tostring(req.cmd)) end

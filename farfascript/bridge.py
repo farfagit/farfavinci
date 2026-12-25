@@ -43,6 +43,24 @@ def _decoder(b64):
     return res
 
 
+def _lire(cle, prefs):
+    """Valeurs publiées par le pont : bridge/<cle>.txt (DaVinci 21.1.2+) et Fusion.prefs."""
+    valeurs = []
+    try:
+        with open(os.path.join(MAILBOX, cle + ".txt"), encoding="latin-1") as f:
+            texte = f.read()
+        if texte.endswith("\n"):  # sinon écriture en cours
+            valeurs.append(texte.strip())
+    except OSError:
+        pass
+    try:
+        with open(prefs, "rb") as f:
+            valeurs.append(_valeur(f.read().decode("latin-1"), cle) or "")
+    except OSError:
+        pass
+    return valeurs
+
+
 _verrou = threading.Lock()
 
 
@@ -69,13 +87,14 @@ class _VerrouFichier:
         self.f.close()
 
 
-def envoyer(cmd, timeout=30, **args):
-    """Envoie une commande au pont et renvoie le dictionnaire de réponse."""
+def envoyer(cmd, timeout=30, sur_progres=None, **args):
+    """Envoie une commande au pont et renvoie le dictionnaire de réponse.
+    sur_progres(0..1) est appelée quand le pont annonce son avancement."""
     with _verrou, _VerrouFichier():  # une seule demande à la fois (un seul request.lua)
-        return _envoyer(cmd, timeout, **args)
+        return _envoyer(cmd, timeout, sur_progres, **args)
 
 
-def _envoyer(cmd, timeout, **args):
+def _envoyer(cmd, timeout, sur_progres, **args):
     os.makedirs(MAILBOX, exist_ok=True)
     id_ = str(int(time.time() * 1000))
     corps = [f'id = "{id_}"', f'cmd = "{cmd}"']
@@ -90,18 +109,18 @@ def _envoyer(cmd, timeout, **args):
     ack = False
     try:
         while True:
-            try:
-                with open(prefs, "rb") as f:
-                    texte = f.read().decode("latin-1")
-            except OSError:
-                texte = ""
-            rep = _valeur(texte, "FSReply")
-            if rep and rep.startswith(id_ + ":"):
+            rep = next((v for v in _lire("FSReply", prefs) if v.startswith(id_ + ":")), None)
+            if rep:
                 res = _decoder(rep[len(id_) + 1:])
                 if "erreur" in res:
                     raise PontErreur(res["erreur"])
                 return res
-            if not ack and _valeur(texte, "FSAck") == id_:
+            if sur_progres:
+                for v in _lire("FSProgres", prefs):
+                    if v.startswith(id_ + ":"):
+                        sur_progres(float(v[len(id_) + 1:]))
+                        break
+            if not ack and id_ in _lire("FSAck", prefs):
                 ack = True
             if not ack and time.time() - debut > 4:
                 raise PontErreur(

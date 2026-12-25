@@ -1,9 +1,28 @@
-"""Transcription audio -> SRT avec faster-whisper (GPU). Appelé par le script DaVinci."""
+"""Transcription audio -> SRT : faster-whisper en local (GPU) ou API OpenAI si une clé est
+enregistrée dans .env (bouton Paramètres de l'application)."""
 import os
 import sys
 import site
 import argparse
 import json
+import uuid
+import urllib.error
+import urllib.request
+from types import SimpleNamespace
+
+DOSSIER = os.path.dirname(os.path.abspath(__file__))
+ENV = os.path.join(DOSSIER, ".env")
+
+
+def cle_api():
+    """Clé OpenAI lue dans .env (vide = mode local)."""
+    if os.path.exists(ENV):
+        with open(ENV, encoding="utf-8") as f:
+            for ligne in f:
+                k, _, v = ligne.partition("=")
+                if k.strip() == "OPENAI_API_KEY":
+                    return v.strip().strip('"')
+    return ""
 
 
 def _ajouter_dll_cuda():
@@ -18,8 +37,101 @@ def _ajouter_dll_cuda():
                     os.environ["PATH"] = b + os.pathsep + os.environ["PATH"]
 
 
-_ajouter_dll_cuda()
-from faster_whisper import WhisperModel  # noqa: E402
+# Noms renvoyés par l'API -> codes utilisés par l'application
+CODES = {"french": "fr", "english": "en", "spanish": "es", "german": "de", "italian": "it",
+         "portuguese": "pt", "dutch": "nl", "polish": "pl", "swedish": "sv", "greek": "el",
+         "russian": "ru", "ukrainian": "uk", "turkish": "tr", "arabic": "ar", "hebrew": "he",
+         "hindi": "hi", "japanese": "ja", "chinese": "zh", "korean": "ko", "thai": "th",
+         "vietnamese": "vi", "indonesian": "id"}
+
+
+def compresser(audio, sortie):
+    """Audio -> MP3 mono 16 kHz 32 kb/s (l'API refuse plus de 25 Mo, soit ~1 h 45)."""
+    import av
+    with av.open(audio) as entree, av.open(sortie, "w") as cont:
+        flux = cont.add_stream("mp3", rate=16000)
+        flux.bit_rate = 32000
+        flux.layout = "mono"
+        resample = av.AudioResampler(format="s16p", layout="mono", rate=16000)
+        for trame in entree.decode(audio=0):
+            for t in resample.resample(trame):
+                for paquet in flux.encode(t):
+                    cont.mux(paquet)
+        for paquet in flux.encode():
+            cont.mux(paquet)
+    if os.path.getsize(sortie) > 25 * 1024 * 1024:
+        raise RuntimeError("Audio trop long pour l'API (max ~1 h 45) : découpe ou passe en local")
+
+
+def mots_api(audio, langue, cle):
+    """Transcription par l'API OpenAI. Renvoie (mots, langue) au format faster-whisper :
+    chaque mot porte son espace devant et sa ponctuation (absente des mots de l'API)."""
+    mp3 = os.path.splitext(audio)[0] + "_api.mp3"
+    compresser(audio, mp3)
+    print("PROGRES 10", flush=True)
+    champs = {"model": "whisper-1", "response_format": "verbose_json",
+              "timestamp_granularities[]": "word"}
+    if langue:
+        champs["language"] = langue
+    limite = uuid.uuid4().hex
+    corps = b""
+    for k, v in champs.items():
+        corps += f'--{limite}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
+    with open(mp3, "rb") as f:
+        corps += (f'--{limite}\r\nContent-Disposition: form-data; name="file"; filename="audio.mp3"\r\n'
+                  f"Content-Type: audio/mpeg\r\n\r\n").encode() + f.read() + f"\r\n--{limite}--\r\n".encode()
+    os.remove(mp3)
+    req = urllib.request.Request("https://api.openai.com/v1/audio/transcriptions", data=corps, headers={
+        "Authorization": f"Bearer {cle}", "Content-Type": f"multipart/form-data; boundary={limite}"})
+    try:
+        with urllib.request.urlopen(req, timeout=1800) as r:
+            rep = json.load(r)
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode("utf-8", "replace")
+        try:
+            detail = json.loads(detail)["error"]["message"]
+        except Exception:
+            pass
+        raise RuntimeError(f"API OpenAI ({e.code}) : {detail}") from None
+    print("PROGRES 90", flush=True)
+    code = CODES.get(rep.get("language", ""), langue or rep.get("language", ""))
+    texte, curseur, mots = rep.get("text", ""), 0, []
+    sans_espace = code in SANS_ESPACES
+    for w in rep.get("words", []):
+        p = texte.find(w["word"], curseur)
+        mot = SimpleNamespace(word=w["word"] if sans_espace else " " + w["word"],
+                              start=w["start"], end=w["end"])
+        if p >= 0:
+            ecart = texte[curseur:p]
+            # ponctuation avant le dernier espace -> mot précédent (« va ? ») ; après -> mot courant (« ¿Qué »)
+            k = max((i for i, c in enumerate(ecart) if c.isspace()), default=len(ecart))
+            if mots:
+                mots[-1].word += ecart[:k]
+            if not sans_espace:
+                mot.word = " " + ecart[k:].lstrip() + w["word"]
+            curseur = p + len(w["word"])
+        mots.append(mot)
+    if mots:
+        mots[-1].word += texte[curseur:].rstrip()
+    return mots, code
+
+
+def annoncer(cle, valeur):
+    """Ligne lue par l'application pour dessiner la progression."""
+    print(cle, json.dumps(valeur, ensure_ascii=False), flush=True)
+
+
+def onde(audio, barres=360):
+    """Volume de l'audio en `barres` valeurs 0..1, et durée en secondes."""
+    import av
+    import numpy as np
+    with av.open(audio) as entree:
+        resample = av.AudioResampler(format="s16", layout="mono", rate=8000)
+        bouts = [t.to_ndarray()[0] for trame in entree.decode(audio=0) for t in resample.resample(trame)]
+    son = np.concatenate(bouts).astype(np.float32)
+    niveaux = np.array([np.sqrt(np.mean(b ** 2)) if len(b) else 0 for b in np.array_split(son, barres)])
+    haut = np.percentile(niveaux, 98) or 1
+    return [round(float(v), 3) for v in np.clip(niveaux / haut, 0, 1)], len(son) / 8000
 
 
 def tc(s):
@@ -91,20 +203,10 @@ def mettre_en_lignes(texte, max_car, max_lignes):
     return texte[:i] + "\n" + texte[i + 1:]
 
 
-def main():
-    p = argparse.ArgumentParser()
-    p.add_argument("audio")
-    p.add_argument("srt")
-    p.add_argument("--langue", default="fr")
-    p.add_argument("--modele", default="large-v3")
-    p.add_argument("--max-car", type=int, default=42)
-    p.add_argument("--max-lignes", type=int, default=2)
-    p.add_argument("--max-duree", type=float, default=6.0)
-    p.add_argument("--decalage", type=float, default=0.0)
-    p.add_argument("--mode", choices=["bloc", "ligne", "phrase", "mot"], default="bloc")
-    a = p.parse_args()
-
-    langue = None if a.langue == "auto" else a.langue
+def mots_local(a, langue):
+    """Transcription locale (faster-whisper, GPU sinon CPU)."""
+    _ajouter_dll_cuda()
+    from faster_whisper import WhisperModel
     try:
         modele = WhisperModel(a.modele, device="cuda", compute_type="int8_float16")
     except Exception as e:  # repli CPU si le GPU échoue
@@ -129,7 +231,40 @@ def main():
                 mots[-1].end = w.end
             else:
                 mots.append(w)
+        annoncer("SEGMENT", {"s": seg.start, "e": seg.end, "t": seg.text.strip()})
         print(f"PROGRES {min(100, int(seg.end / total * 100))}", flush=True)
+    return mots
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("audio")
+    p.add_argument("srt")
+    p.add_argument("--langue", default="fr")
+    p.add_argument("--modele", default="large-v3")
+    p.add_argument("--max-car", type=int, default=42)
+    p.add_argument("--max-lignes", type=int, default=2)
+    p.add_argument("--max-duree", type=float, default=6.0)
+    p.add_argument("--decalage", type=float, default=0.0)
+    p.add_argument("--mode", choices=["bloc", "ligne", "phrase", "mot"], default="bloc")
+    a = p.parse_args()
+
+    try:
+        niveaux, duree = onde(a.audio)
+        annoncer("ONDE", {"niveaux": niveaux, "duree": duree})
+    except Exception as e:  # simple décor : la transcription continue sans
+        print(f"Onde indisponible ({e})", flush=True)
+
+    langue = None if a.langue == "auto" else a.langue
+    cle = cle_api()
+    if cle:
+        print("Transcription par l'API OpenAI", flush=True)
+        mots, code = mots_api(a.audio, langue, cle)
+        print(f"LANGUE {code}", flush=True)
+        for b in decouper_phrases(mots):  # l'API répond d'un coup : tout arrive à la fin
+            annoncer("SEGMENT", {"s": b[0].start, "e": b[-1].end, "t": "".join(w.word for w in b).strip()})
+    else:
+        mots = mots_local(a, langue)
 
     if a.mode == "mot":
         blocs = [[w] for w in mots]
