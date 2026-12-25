@@ -14,6 +14,7 @@ sys.path.insert(0, DOSSIER)
 PYTHON = os.path.join(DOSSIER, "venv", "Scripts", "python.exe")
 TRANSCRIBE = os.path.join(DOSSIER, "transcribe.py")
 TRAVAIL = os.path.join(DOSSIER, "work")
+ENV = os.path.join(DOSSIER, ".env")
 LANGUES = {"Français": "fr", "English": "en", "Español": "es", "Deutsch": "de",
            "Italiano": "it", "Português": "pt", "Nederlands": "nl", "Polski": "pl",
            "Svenska": "sv", "Ελληνικά": "el", "Русский": "ru", "Українська": "uk",
@@ -207,6 +208,52 @@ class FenetrePolices(ctk.CTkToplevel):
         self.destroy()
 
 
+def lire_cle():
+    from transcribe import cle_api
+    return cle_api()
+
+
+def ecrire_cle(cle):
+    """Enregistre la clé dans .env (vide = retour au mode local)."""
+    with open(ENV, "w", encoding="utf-8") as f:
+        f.write(f"OPENAI_API_KEY={cle.strip()}\n")
+
+
+class FenetreParametres(ctk.CTkToplevel):
+    """Paramètres > Intégration IA : clé OpenAI qui remplace le GPU local."""
+
+    def __init__(self, parent):
+        super().__init__(parent, fg_color=FOND)
+        self.parent = parent
+        self.title("Paramètres")
+        self.geometry("460x250")
+        self.resizable(False, False)
+        self.transient(parent)
+        self.after(100, self.grab_set)
+        c = Carte(self, "INTÉGRATION IA")
+        c.pack(fill="both", expand=True, padx=14, pady=14)
+        ctk.CTkLabel(c, text="Colle ta clé API OpenAI : la transcription passe alors par\n"
+                     "l'API au lieu de ta carte graphique. Vide = mode local.",
+                     font=police(12), text_color=DOUX, justify="left").pack(anchor="w", padx=18)
+        self.cle = ctk.CTkEntry(c, show="•", height=36, font=police(13), fg_color=CHAMP,
+                                border_color=BORD, placeholder_text="sk-...")
+        self.cle.pack(fill="x", padx=18, pady=12)
+        cle = lire_cle()
+        if cle:
+            self.cle.insert(0, cle)
+        b = ctk.CTkFrame(c, fg_color="transparent")
+        b.pack(fill="x", padx=18, pady=(0, 14))
+        ctk.CTkButton(b, text="Enregistrer", height=34, font=police(13, True), fg_color=ACCENT,
+                      hover_color=ACCENT_SURVOL, command=self.enregistrer).pack(side="right")
+        ctk.CTkButton(b, text="Effacer", height=34, width=90, font=police(13), fg_color=BORD,
+                      command=lambda: self.cle.delete(0, "end")).pack(side="right", padx=8)
+
+    def enregistrer(self):
+        ecrire_cle(self.cle.get())
+        self.parent.maj_mode()
+        self.destroy()
+
+
 class App(ctk.CTk):
     def __init__(self):
         super().__init__(fg_color=FOND)
@@ -254,9 +301,12 @@ class App(ctk.CTk):
         gauche.pack(side="left")
         ctk.CTkLabel(gauche, text=nom, font=police(26, True),
                      text_color=TEXTE).pack(anchor="w")
-        sous_titre = "Sous-titres automatiques"
-        ctk.CTkLabel(gauche, text=sous_titre + "  ·  local  ·  GPU",
-                     font=police(12), text_color=DOUX).pack(anchor="w")
+        self.l_mode = ctk.CTkLabel(gauche, text="", font=police(12), text_color=DOUX)
+        self.l_mode.pack(anchor="w")
+        self.maj_mode()
+        ctk.CTkButton(tete, text="Paramètres", width=100, height=30, font=police(12),
+                      fg_color=CHAMP, hover_color=BORD, corner_radius=20,
+                      command=lambda: FenetreParametres(self)).pack(side="right", padx=(8, 0), pady=6)
         pastille = ctk.CTkFrame(tete, fg_color=CHAMP, corner_radius=20)
         pastille.pack(side="right", pady=6)
         self.point = ctk.CTkLabel(pastille, text="●", font=police(13), text_color=DOUX)
@@ -394,6 +444,10 @@ class App(ctk.CTk):
         threading.Thread(target=self.surveiller_pont, daemon=True).start()
 
     # -- interface ----------------------------------------------------------------
+    def maj_mode(self):
+        self.l_mode.configure(text="Sous-titres automatiques  ·  "
+                              + ("API OpenAI" if lire_cle() else "local  ·  GPU"))
+
     def changer_source(self, valeur):
         timeline = valeur == "Timeline DaVinci"
         self.p_timeline.pack_forget()

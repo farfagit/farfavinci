@@ -45,6 +45,56 @@ def interrupteur(parent, texte, variable):
     return sw
 
 
+ENV = os.path.join(DOSSIER, ".env")
+
+
+def lire_cle():
+    """Clé fal.ai lue dans .env (vide = mode local). Même lecture que mask.py."""
+    if os.path.exists(ENV):
+        with open(ENV, encoding="utf-8") as f:
+            for ligne in f:
+                k, _, v = ligne.partition("=")
+                if k.strip() == "FAL_KEY":
+                    return v.strip().strip('"')
+    return ""
+
+
+class FenetreParametres(ctk.CTkToplevel):
+    """Paramètres > Intégration IA : clé fal.ai qui remplace le GPU local."""
+
+    def __init__(self, parent):
+        super().__init__(parent, fg_color=FOND)
+        self.parent = parent
+        self.title("Paramètres")
+        self.geometry("460x250")
+        self.resizable(False, False)
+        self.transient(parent)
+        self.after(100, self.grab_set)
+        c = Carte(self, "Intégration IA")
+        c.pack(fill="both", expand=True, padx=14, pady=14)
+        ctk.CTkLabel(c, text="Colle ta clé API fal.ai : SAM 2 tourne alors sur l'API\n"
+                     "au lieu de ta carte graphique. Vide = mode local.",
+                     font=police(12), text_color=DOUX, justify="left").pack(anchor="w", padx=18)
+        self.cle = ctk.CTkEntry(c, show="•", height=36, font=police(13), fg_color=CHAMP,
+                                border_color=BORD, placeholder_text="clé fal.ai")
+        self.cle.pack(fill="x", padx=18, pady=12)
+        cle = lire_cle()
+        if cle:
+            self.cle.insert(0, cle)
+        b = ctk.CTkFrame(c, fg_color="transparent")
+        b.pack(fill="x", padx=18, pady=(0, 14))
+        ctk.CTkButton(b, text="Enregistrer", height=34, font=police(13, True), fg_color=ACCENT,
+                      hover_color=ACCENT_SURVOL, command=self.enregistrer).pack(side="right")
+        ctk.CTkButton(b, text="Effacer", height=34, width=90, font=police(13), fg_color=BORD,
+                      command=lambda: self.cle.delete(0, "end")).pack(side="right", padx=8)
+
+    def enregistrer(self):
+        with open(ENV, "w", encoding="utf-8") as f:
+            f.write(f"FAL_KEY={self.cle.get().strip()}\n")
+        self.parent.maj_mode()
+        self.destroy()
+
+
 class App(ctk.CTk):
     def __init__(self):
         super().__init__(fg_color=FOND)
@@ -66,8 +116,12 @@ class App(ctk.CTk):
         gauche.pack(side="left")
         ctk.CTkLabel(gauche, text="farfamask", font=police(26, True),
                      text_color=TEXTE).pack(anchor="w")
-        ctk.CTkLabel(gauche, text="Masque IA  ·  local  ·  GPU", font=police(12),
-                     text_color=DOUX).pack(anchor="w")
+        self.l_mode = ctk.CTkLabel(gauche, text="", font=police(12), text_color=DOUX)
+        self.l_mode.pack(anchor="w")
+        self.maj_mode()
+        ctk.CTkButton(tete, text="Paramètres", width=100, height=30, font=police(12),
+                      fg_color=CHAMP, hover_color=BORD, corner_radius=20,
+                      command=lambda: FenetreParametres(self)).pack(side="right", padx=(8, 0), pady=6)
         pastille = ctk.CTkFrame(tete, fg_color=CHAMP, corner_radius=20)
         pastille.pack(side="right", pady=6)
         self.point = ctk.CTkLabel(pastille, text="●", font=police(13), text_color=DOUX)
@@ -99,6 +153,9 @@ class App(ctk.CTk):
         self.page_masque.pack(fill="both", expand=True, padx=12, pady=(10, 0))
 
         threading.Thread(target=self.surveiller_pont, daemon=True).start()
+
+    def maj_mode(self):
+        self.l_mode.configure(text="Masque IA  ·  " + ("API fal.ai" if lire_cle() else "local  ·  GPU"))
 
     # -- utilitaires utilisés par la page du masque -----------------------------------
     def msg(self, texte, pct=None, couleur=DOUX):

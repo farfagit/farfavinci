@@ -10,11 +10,19 @@ lignes préfixées par "@" (JSON). Commandes :
                                             écrit détourage (alpha) + cache N&B
 Points : [[x, y, 1 = garder / 0 = exclure], ...] et boite [x0, y0, x1, y1] (optionnelle),
 en pixels de l'image d'origine.
+
+Si une clé fal.ai est enregistrée dans .env (bouton Paramètres), SAM 2 tourne sur l'API
+fal.ai au lieu de la carte graphique. La clé est relue à chaque commande.
 """
+import base64
+import io
 import json
 import os
 import shutil
 import sys
+import time
+import urllib.error
+import urllib.request
 from fractions import Fraction
 
 import av
@@ -33,13 +41,78 @@ def dire(**kw):
     print("@" + json.dumps(kw, ensure_ascii=False), flush=True)
 
 
+ENV = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+
+
+def cle_api():
+    """Clé fal.ai lue dans .env (vide = mode local)."""
+    if os.path.exists(ENV):
+        with open(ENV, encoding="utf-8") as f:
+            for ligne in f:
+                k, _, v = ligne.partition("=")
+                if k.strip() == "FAL_KEY":
+                    return v.strip().strip('"')
+    return ""
+
+
+def http(url, cle, corps=None, methode=None, entetes=None):
+    """Appel fal.ai : JSON en entrée / sortie (ou octets bruts si corps est déjà des octets)."""
+    h = {"Authorization": f"Key {cle}"} if cle else {}
+    if isinstance(corps, (dict, list)):
+        corps = json.dumps(corps).encode()
+        h["Content-Type"] = "application/json"
+    h.update(entetes or {})
+    req = urllib.request.Request(url, data=corps, headers=h, method=methode)
+    try:
+        with urllib.request.urlopen(req, timeout=600) as r:
+            donnees = r.read()
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"API fal.ai ({e.code}) : {e.read().decode('utf-8', 'replace')[:300]}") from None
+    try:
+        return json.loads(donnees)
+    except ValueError:
+        return donnees
+
+
+def prompts_api(pts, lab, b, frame=None):
+    """Points / cadre (coordonnées des images allégées) -> format fal.ai."""
+    f = {} if frame is None else {"frame_index": frame}
+    d = {"prompts": [dict(x=int(p[0]), y=int(p[1]), label=int(l), **f) for p, l in zip(pts, lab)]
+         if pts is not None else []}
+    if b is not None:
+        d["box_prompts"] = [dict(x_min=int(b[0]), y_min=int(b[1]), x_max=int(b[2]), y_max=int(b[3]), **f)]
+    return d
+
+
+def masque_depuis(img):
+    """Image de masque renvoyée par l'API (blanc ou couleur sur noir) -> 0/255."""
+    return ((np.asarray(img.convert("RGB")).max(axis=2) > 127) * 255).astype(np.uint8)
+
+
 class Moteur:
     def __init__(self):
-        from sam2.sam2_image_predictor import SAM2ImagePredictor
-        from sam2.sam2_video_predictor import SAM2VideoPredictor
-        self.image = SAM2ImagePredictor.from_pretrained(MODELE)
-        self.video = SAM2VideoPredictor.from_pretrained(MODELE)
+        self._modeles = None
         self.clip = None
+        if not cle_api():
+            self.modeles()  # mode local : chargé dès le départ, comme avant
+
+    def modeles(self):
+        """SAM 2 local, chargé seulement quand on en a besoin (inutile en mode API)."""
+        if self._modeles is None:
+            from sam2.sam2_image_predictor import SAM2ImagePredictor
+            from sam2.sam2_video_predictor import SAM2VideoPredictor
+            dire(etat="chargement du modèle")
+            self._modeles = (SAM2ImagePredictor.from_pretrained(MODELE),
+                             SAM2VideoPredictor.from_pretrained(MODELE))
+        return self._modeles
+
+    @property
+    def image(self):
+        return self.modeles()[0]
+
+    @property
+    def video(self):
+        return self.modeles()[1]
 
     # -- lecture du clip --------------------------------------------------------
     @staticmethod
@@ -132,11 +205,19 @@ class Moteur:
     def apercu(self, frame, points, boite=None):
         img = Image.open(self.proxy(frame)).convert("RGB")
         pts, lab, b = self.points_proxy(points, boite)
-        with torch.inference_mode(), torch.autocast("cuda", dtype=TYPE):
-            self.image.set_image(np.array(img))
-            masques, scores, _ = self.image.predict(point_coords=pts, point_labels=lab,
-                                                    box=b, multimask_output=False)
-        m = masques[0] > 0.5
+        cle = cle_api()
+        if cle:
+            with open(self.proxy(frame), "rb") as f:
+                uri = "data:image/jpeg;base64," + base64.b64encode(f.read()).decode()
+            rep = http("https://fal.run/fal-ai/sam2/image", cle,
+                       dict(image_url=uri, sync_mode=True, **prompts_api(pts, lab, b)))
+            m = masque_depuis(self.telecharger(rep["image"]["url"]).resize(img.size)) > 0
+        else:
+            with torch.inference_mode(), torch.autocast("cuda", dtype=TYPE):
+                self.image.set_image(np.array(img))
+                masques, scores, _ = self.image.predict(point_coords=pts, point_labels=lab,
+                                                        box=b, multimask_output=False)
+            m = masques[0] > 0.5
         # superposition : sujet normal, reste assombri, contour bleu
         base = np.array(img).astype(np.float32)
         base[~m] *= 0.35
@@ -145,6 +226,65 @@ class Moteur:
         sortie = os.path.join(self.clip["dossier"], "apercu.png")
         Image.fromarray(base.astype(np.uint8)).save(sortie)
         return {"image": sortie}
+
+    # -- API fal.ai ----------------------------------------------------------------
+    @staticmethod
+    def telecharger(url):
+        """URL ou data URI -> image PIL."""
+        if url.startswith("data:"):
+            donnees = base64.b64decode(url.split(",", 1)[1])
+        else:
+            with urllib.request.urlopen(url, timeout=600) as r:
+                donnees = r.read()
+        return Image.open(io.BytesIO(donnees))
+
+    def envoyer_fichier(self, chemin, cle, type_mime):
+        """Dépose un fichier sur le stockage fal.ai et renvoie son URL."""
+        init = http("https://rest.alpha.fal.ai/storage/upload/initiate?storage_type=fal-cdn-v3", cle,
+                    {"file_name": os.path.basename(chemin), "content_type": type_mime})
+        with open(chemin, "rb") as f:
+            http(init["upload_url"], None, f.read(), "PUT", {"Content-Type": type_mime})
+        return init["file_url"]
+
+    def segmenter_api(self, frame, pts, lab, b, cle, resultats):
+        """Suivi du sujet par l'API : envoie le clip allégé (MP4), récupère la vidéo du masque."""
+        c = self.clip
+        mp4 = os.path.join(c["dossier"], "proxy_api.mp4")
+        with av.open(mp4, "w") as cont:
+            flux = cont.add_stream("libx264", rate=c["fps_frac"])
+            flux.width, flux.height, flux.pix_fmt = c["pw"], c["ph"], "yuv420p"
+            flux.options = {"crf": "18"}
+            for i in range(c["nb"]):
+                vf = av.VideoFrame.from_image(Image.open(self.proxy(i)).convert("RGB"))
+                for paquet in flux.encode(vf):
+                    cont.mux(paquet)
+            for paquet in flux.encode():
+                cont.mux(paquet)
+        dire(progres=5, etape="envoi")
+        url = self.envoyer_fichier(mp4, cle, "video/mp4")
+        file_attente = http("https://queue.fal.run/fal-ai/sam2/video", cle,
+                            dict(video_url=url, **prompts_api(pts, lab, b, frame)))
+        attente = 10
+        while True:  # file d'attente fal.ai : on interroge jusqu'à la fin
+            etat = http(file_attente["status_url"], cle)
+            if etat.get("status") == "COMPLETED":
+                break
+            dire(progres=min(70, attente), etape="suivi (API)")
+            attente += 2
+            time.sleep(2)
+        rep = http(file_attente["response_url"], cle)
+        if "video" not in rep:
+            raise RuntimeError(f"Réponse inattendue de fal.ai : {str(rep)[:300]}")
+        sortie = os.path.join(c["dossier"], "masque_api.mp4")
+        with urllib.request.urlopen(rep["video"]["url"], timeout=600) as r, open(sortie, "wb") as f:
+            shutil.copyfileobj(r, f)
+        with av.open(sortie) as cont:
+            for i, image in enumerate(cont.decode(video=0)):
+                if i >= c["nb"]:
+                    break
+                img = image.to_image().resize((c["pw"], c["ph"]), Image.NEAREST)
+                resultats[i] = masque_depuis(img)
+        dire(progres=80, etape="suivi (API)")
 
     # -- propagation sur tout le clip -------------------------------------------
     def segmenter(self, ordre, pts, lab, b, resultats, total, fait):
@@ -190,11 +330,15 @@ class Moteur:
         c = self.clip
         pts, lab, b = self.points_proxy(points, boite)
         resultats = {}
-        total = c["nb"] + frame  # avant + arrière (approximatif)
-        fait = [0]
-        self.segmenter(list(range(frame, c["nb"])), pts, lab, b, resultats, total, fait)
-        if frame > 0:
-            self.segmenter(list(range(frame, -1, -1)), pts, lab, b, resultats, total, fait)
+        cle = cle_api()
+        if cle:
+            self.segmenter_api(frame, pts, lab, b, cle, resultats)
+        else:
+            total = c["nb"] + frame  # avant + arrière (approximatif)
+            fait = [0]
+            self.segmenter(list(range(frame, c["nb"])), pts, lab, b, resultats, total, fait)
+            if frame > 0:
+                self.segmenter(list(range(frame, -1, -1)), pts, lab, b, resultats, total, fait)
 
         # Écriture pleine résolution : détourage ProRes 4444 (alpha) + cache N&B ProRes 422
         os.makedirs(sortie, exist_ok=True)
@@ -240,7 +384,6 @@ def main():
     # UTF-8 quel que soit le lanceur (sinon cp1252 sous Windows : accents illisibles)
     sys.stdout.reconfigure(encoding="utf-8")
     sys.stdin.reconfigure(encoding="utf-8")
-    dire(etat="chargement du modèle")
     moteur = Moteur()
     dire(etat="pret")
     for ligne in sys.stdin:
