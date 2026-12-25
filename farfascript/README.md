@@ -11,7 +11,7 @@ graphique. Fait partie de [farfavinci](../), mais s'installe et fonctionne **seu
 | Système | Windows 10 / 11 (64 bits) | Windows 11 Pro |
 | Carte graphique | NVIDIA conseillée (sans NVIDIA : processeur, beaucoup plus lent) | RTX 4060 Ti 8 Go |
 | Mémoire graphique | 4 Go conseillés | 8 Go |
-| DaVinci Resolve | 21.0.4 ou plus récent, gratuit | 21.1.1 |
+| DaVinci Resolve | 21.0.4 ou plus récent, gratuit | 21.2.2 |
 | Python | 3.12 exactement | 3.12.10 |
 | Espace disque | environ 6 Go | |
 
@@ -24,6 +24,9 @@ graphique. Fait partie de [farfavinci](../), mais s'installe et fonctionne **seu
 - **Styles en un clic** : Rebond karaoké, Rebond mot à mot, Bulle, Néon, Glissement, Élégant
 - Réglages : police (affichée dans sa propre police), taille, contour, animation (fondu, pop,
   rebond, glissement), entrée / sortie, karaoké avec couleur au choix
+- **Aperçu animé** du style, mis à jour à chaque réglage
+- **Progression en image** : l'onde de la voix se remplit et les phrases s'écrivent au fil de la
+  transcription ; relecture des phrases à la fin
 - **23 langues**, dont japonais, chinois, coréen (police adaptée automatiquement)
 - Création d'un simple fichier `.srt` depuis n'importe quelle vidéo
 
@@ -41,7 +44,7 @@ Tout est installé dans `%LOCALAPPDATA%\farfascript` ; ce dossier peut ensuite �
    Rien ne s'affiche dans DaVinci (le pont tourne en arrière-plan) : l'application farfascript
    s'ouvre toute seule. À relancer une fois par session de DaVinci.
 2. Choisis le découpage, la langue, le type (simples ou animés) et un style.
-3. Clique sur le gros bouton bleu. Le 1er lancement télécharge le modèle Whisper (environ 3 Go).
+3. Clique sur **Sous-titrer la timeline**. Le 1er lancement télécharge le modèle Whisper (environ 3 Go).
 
 ## Bon à savoir
 
@@ -55,7 +58,7 @@ Tout est installé dans `%LOCALAPPDATA%\farfascript` ; ce dossier peut ensuite �
 
 | Problème | Solution |
 |---|---|
-| « Pont DaVinci non lancé » | Espace de travail > Scripts > farfascript |
+| « DaVinci n'est pas relié » | Espace de travail > Scripts > farfascript |
 | Rien ne se passe au clic (DaVinci 21.1.2 ou plus récent) | Installe la dernière version de farfascript, puis redémarre Windows |
 | farfascript absent du menu Scripts | Redémarre DaVinci après l'installation |
 | Texte en carrés vides | Choisis une police qui contient les caractères de la langue |
@@ -70,6 +73,8 @@ Double-clique sur **`Desinstaller.bat`** (ne touche pas à farfamask).
 | Fichier | Rôle |
 |---|---|
 | `app.pyw` | Application |
+| `scene.py` | Aperçu du style et progression de la transcription |
+| `interface.py` | Couleurs, typographie, composants, fenêtre de base |
 | `farfascript.lua` | Script du menu DaVinci = pont résident (échange par fichiers avec l'application) |
 | `bridge.py` | Client du pont côté application |
 | `transcribe.py` | Transcription Whisper (faster-whisper) |

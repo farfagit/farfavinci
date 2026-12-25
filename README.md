@@ -28,7 +28,7 @@ farfascript (qui fonctionne aussi sans NVIDIA, en plus lent).
 ## Configuration commune
 
 - Windows 10 ou 11 (64 bits) — Mac et Linux non pris en charge
-- DaVinci Resolve 21 gratuit (testé : 21.1.1)
+- DaVinci Resolve 21 gratuit (testé : 21.2.2)
 - [Python 3.12](https://www.python.org/downloads/) (coche « py launcher » à l'installation)
 - Internet pour l'installation et le premier lancement (téléchargement des modèles d'IA)
 

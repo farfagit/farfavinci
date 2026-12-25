@@ -116,6 +116,24 @@ def mots_api(audio, langue, cle):
     return mots, code
 
 
+def annoncer(cle, valeur):
+    """Ligne lue par l'application pour dessiner la progression."""
+    print(cle, json.dumps(valeur, ensure_ascii=False), flush=True)
+
+
+def onde(audio, barres=360):
+    """Volume de l'audio en `barres` valeurs 0..1, et durée en secondes."""
+    import av
+    import numpy as np
+    with av.open(audio) as entree:
+        resample = av.AudioResampler(format="s16", layout="mono", rate=8000)
+        bouts = [t.to_ndarray()[0] for trame in entree.decode(audio=0) for t in resample.resample(trame)]
+    son = np.concatenate(bouts).astype(np.float32)
+    niveaux = np.array([np.sqrt(np.mean(b ** 2)) if len(b) else 0 for b in np.array_split(son, barres)])
+    haut = np.percentile(niveaux, 98) or 1
+    return [round(float(v), 3) for v in np.clip(niveaux / haut, 0, 1)], len(son) / 8000
+
+
 def tc(s):
     ms = int(round(s * 1000))
     h, ms = divmod(ms, 3600000)
@@ -213,6 +231,7 @@ def mots_local(a, langue):
                 mots[-1].end = w.end
             else:
                 mots.append(w)
+        annoncer("SEGMENT", {"s": seg.start, "e": seg.end, "t": seg.text.strip()})
         print(f"PROGRES {min(100, int(seg.end / total * 100))}", flush=True)
     return mots
 
@@ -230,12 +249,20 @@ def main():
     p.add_argument("--mode", choices=["bloc", "ligne", "phrase", "mot"], default="bloc")
     a = p.parse_args()
 
+    try:
+        niveaux, duree = onde(a.audio)
+        annoncer("ONDE", {"niveaux": niveaux, "duree": duree})
+    except Exception as e:  # simple décor : la transcription continue sans
+        print(f"Onde indisponible ({e})", flush=True)
+
     langue = None if a.langue == "auto" else a.langue
     cle = cle_api()
     if cle:
         print("Transcription par l'API OpenAI", flush=True)
         mots, code = mots_api(a.audio, langue, cle)
         print(f"LANGUE {code}", flush=True)
+        for b in decouper_phrases(mots):  # l'API répond d'un coup : tout arrive à la fin
+            annoncer("SEGMENT", {"s": b[0].start, "e": b[-1].end, "t": "".join(w.word for w in b).strip()})
     else:
         mots = mots_local(a, langue)
 

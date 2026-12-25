@@ -8,6 +8,8 @@ lignes préfixées par "@" (JSON). Commandes :
   apercu    {frame, points}              -> masque instantané sur une image
   propager  {frame, points, sortie}      -> suit le sujet sur tout le clip et
                                             écrit détourage (alpha) + cache N&B
+Pendant le travail, des lignes {progres, etape, image, vue} donnent l'image en cours et
+une vue à afficher (fichier). Créer le fichier "annuler" dans le dossier arrête le travail.
 Points : [[x, y, 1 = garder / 0 = exclure], ...] et boite [x0, y0, x1, y1] (optionnelle),
 en pixels de l'image d'origine.
 
@@ -89,8 +91,32 @@ def masque_depuis(img):
     return ((np.asarray(img.convert("RGB")).max(axis=2) > 127) * 255).astype(np.uint8)
 
 
+# Gris de l'image -> nuances de rubis (une table par couche : bien plus rapide que numpy)
+FILM = [[round(c * (0.10 + 0.60 * v / 255)) for v in range(256)] for c in (214, 58, 50)]
+
+
+def pellicule(img, m):
+    """Vue « film de masquage » : sujet intact, reste sous un film rouge rubis, contour clair."""
+    masque = Image.fromarray((m * 255).astype(np.uint8))
+    gris = img.convert("L")
+    vue = Image.composite(img, Image.merge("RGB", [gris.point(t) for t in FILM]), masque)
+    vue.paste((255, 236, 230), mask=masque.filter(ImageFilter.FIND_EDGES).point(lambda v: 255 if v else 0))
+    return vue
+
+
+def damier(w, h, pas=16):
+    """Fond en damier gris : la transparence du sujet détouré."""
+    y, x = np.indices((h, w)) // pas
+    return Image.fromarray(np.where((x + y) % 2, 58, 46).astype(np.uint8)).convert("RGB")
+
+
+class Annule(Exception):
+    pass
+
+
 class Moteur:
     def __init__(self):
+        self.derniere_vue = 0
         self._modeles = None
         self.clip = None
         if not cle_api():
@@ -113,6 +139,23 @@ class Moteur:
     @property
     def video(self):
         return self.modeles()[1]
+
+    # -- progression visible -------------------------------------------------------
+    def verifier_annulation(self):
+        if os.path.exists(os.path.join(self.clip["dossier"], "annuler")):
+            raise Annule("annulé")
+
+    def montrer(self, etape, progres, image, vue=None, delai=0.1):
+        """Annonce l'image en cours, au plus toutes les `delai` s. vue : fonction -> image PIL."""
+        self.verifier_annulation()
+        if time.time() - self.derniere_vue < delai:
+            return
+        chemin = None
+        if vue:
+            chemin = os.path.join(self.clip["dossier"], "vues", f"{image:05d}.jpg")
+            vue().save(chemin, quality=85)
+        dire(progres=progres, etape=etape, image=image, vue=chemin)
+        self.derniere_vue = time.time()
 
     # -- lecture du clip --------------------------------------------------------
     @staticmethod
@@ -177,13 +220,15 @@ class Moteur:
         proxy = os.path.join(dossier, "proxy")
         shutil.rmtree(proxy, ignore_errors=True)
         os.makedirs(proxy)
+        for d in ("vues", "rendu"):
+            os.makedirs(os.path.join(dossier, d), exist_ok=True)
+        dire(clip=dict(n=nb, w=self.clip["w"], h=self.clip["h"], proxy=proxy))
         n = 0
         for i, (img, _trou) in enumerate(self.images()):
             img.resize((self.clip["pw"], self.clip["ph"]), Image.BILINEAR).save(
                 os.path.join(proxy, f"{i:05d}.jpg"), quality=92)
             n = i + 1
-            if i % 20 == 0:
-                dire(progres=round(100 * i / max(1, nb)), etape="chargement")
+            self.montrer("chargement", round(100 * n / max(1, nb)), i, delai=0.06)
         self.clip["nb"] = n
         return {"n": n, "w": self.clip["w"], "h": self.clip["h"], "proxy": proxy}
 
@@ -218,13 +263,8 @@ class Moteur:
                 masques, scores, _ = self.image.predict(point_coords=pts, point_labels=lab,
                                                         box=b, multimask_output=False)
             m = masques[0] > 0.5
-        # superposition : sujet normal, reste assombri, contour bleu
-        base = np.array(img).astype(np.float32)
-        base[~m] *= 0.35
-        bord = np.array(Image.fromarray((m * 255).astype(np.uint8)).filter(ImageFilter.FIND_EDGES)) > 0
-        base[bord] = [47, 124, 255]
         sortie = os.path.join(self.clip["dossier"], "apercu.png")
-        Image.fromarray(base.astype(np.uint8)).save(sortie)
+        pellicule(img, m).save(sortie)
         return {"image": sortie}
 
     # -- API fal.ai ----------------------------------------------------------------
@@ -269,6 +309,7 @@ class Moteur:
             etat = http(file_attente["status_url"], cle)
             if etat.get("status") == "COMPLETED":
                 break
+            self.verifier_annulation()
             dire(progres=min(70, attente), etape="suivi (API)")
             attente += 2
             time.sleep(2)
@@ -283,8 +324,9 @@ class Moteur:
                 if i >= c["nb"]:
                     break
                 img = image.to_image().resize((c["pw"], c["ph"]), Image.NEAREST)
-                resultats[i] = masque_depuis(img)
-        dire(progres=80, etape="suivi (API)")
+                resultats[i] = m = masque_depuis(img)
+                self.montrer("suivi", round(100 * (i + 1) / c["nb"]), i, lambda: pellicule(
+                    Image.open(self.proxy(i)).convert("RGB"), m > 127))
 
     # -- propagation sur tout le clip -------------------------------------------
     def segmenter(self, ordre, pts, lab, b, resultats, total, fait):
@@ -317,8 +359,9 @@ class Moteur:
                     if j == len(morceau) - 1:
                         masque_prec = (l > 0).cpu().numpy()
                     fait[0] += 1
-                    if fait[0] % 10 == 0:
-                        dire(progres=round(80 * fait[0] / total), etape="suivi")
+                    g = morceau[j]
+                    self.montrer("suivi", round(100 * fait[0] / total), g, lambda: pellicule(
+                        Image.open(self.proxy(g)).convert("RGB"), proba > 127))
                 self.video.reset_state(etat)
                 del etat
             torch.cuda.empty_cache()
@@ -334,7 +377,8 @@ class Moteur:
         if cle:
             self.segmenter_api(frame, pts, lab, b, cle, resultats)
         else:
-            total = c["nb"] + frame  # avant + arrière (approximatif)
+            # avant + arrière ; chaque paquet suivant refait 1 image
+            total = sum(n + (n - 2) // (PAQUET - 1) for n in (c["nb"] - frame, frame + 1) if n > 1) or 1
             fait = [0]
             self.segmenter(list(range(frame, c["nb"])), pts, lab, b, resultats, total, fait)
             if frame > 0:
@@ -356,6 +400,20 @@ class Moteur:
             flux.options = {"profile": profil, "vendor": "apl0"}
             sorties.append((cont, flux, fmt))
         vide = np.zeros((c["ph"], c["pw"]), np.uint8)
+        try:
+            self.ecrire(sorties, resultats, vide, w, h)
+        except Annule:
+            for (cont, _flux, _fmt), chemin in zip(sorties, (f_detour, f_cache)):
+                cont.close()
+                os.remove(chemin)  # fichier incomplet
+            raise
+        return {"detourage": f_detour, "cache": f_cache, "n": c["nb"],
+                "rendu": os.path.join(c["dossier"], "rendu")}
+
+    def ecrire(self, sorties, resultats, vide, w, h):
+        """Écrit les deux vidéos ; garde chaque image détourée dans rendu/ pour la relecture."""
+        c = self.clip
+        fond = damier(c["pw"], c["ph"])
         for i, (img, trou) in enumerate(self.images()):
             img = img.crop((0, 0, w, h))
             # dans un trou entre deux clips : rien à garder
@@ -371,13 +429,17 @@ class Moteur:
                 vf = vf.reformat(format=fmt)
                 for paquet in flux.encode(vf):
                     cont.mux(paquet)
-            if i % 10 == 0:
-                dire(progres=80 + round(20 * i / max(1, c["nb"])), etape="écriture")
+            vue = os.path.join(c["dossier"], "rendu", f"{i:05d}.jpg")
+            masque = Image.fromarray(vide if trou else resultats.get(i, vide))
+            Image.composite(Image.open(self.proxy(i)).convert("RGB"), fond, masque).save(vue, quality=85)
+            self.verifier_annulation()
+            if time.time() - self.derniere_vue > 0.1:
+                dire(progres=round(100 * (i + 1) / max(1, c["nb"])), etape="écriture", image=i, vue=vue)
+                self.derniere_vue = time.time()
         for cont, flux, _ in sorties:
             for paquet in flux.encode():
                 cont.mux(paquet)
             cont.close()
-        return {"detourage": f_detour, "cache": f_cache, "n": c["nb"]}
 
 
 def main():
@@ -393,6 +455,8 @@ def main():
         cmd = req.pop("cmd")
         try:
             dire(ok=True, cmd=cmd, **getattr(moteur, cmd)(**req))
+        except Annule:
+            dire(ok=False, cmd=cmd, annule=True, erreur="annulé")
         except Exception as e:  # on renvoie l'erreur sans tuer le moteur
             dire(ok=False, cmd=cmd, erreur=f"{type(e).__name__}: {e}")
 

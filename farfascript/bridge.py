@@ -87,13 +87,14 @@ class _VerrouFichier:
         self.f.close()
 
 
-def envoyer(cmd, timeout=30, **args):
-    """Envoie une commande au pont et renvoie le dictionnaire de réponse."""
+def envoyer(cmd, timeout=30, sur_progres=None, **args):
+    """Envoie une commande au pont et renvoie le dictionnaire de réponse.
+    sur_progres(0..1) est appelée quand le pont annonce son avancement."""
     with _verrou, _VerrouFichier():  # une seule demande à la fois (un seul request.lua)
-        return _envoyer(cmd, timeout, **args)
+        return _envoyer(cmd, timeout, sur_progres, **args)
 
 
-def _envoyer(cmd, timeout, **args):
+def _envoyer(cmd, timeout, sur_progres, **args):
     os.makedirs(MAILBOX, exist_ok=True)
     id_ = str(int(time.time() * 1000))
     corps = [f'id = "{id_}"', f'cmd = "{cmd}"']
@@ -114,6 +115,11 @@ def _envoyer(cmd, timeout, **args):
                 if "erreur" in res:
                     raise PontErreur(res["erreur"])
                 return res
+            if sur_progres:
+                for v in _lire("FSProgres", prefs):
+                    if v.startswith(id_ + ":"):
+                        sur_progres(float(v[len(id_) + 1:]))
+                        break
             if not ack and id_ in _lire("FSAck", prefs):
                 ack = True
             if not ack and time.time() - debut > 4:

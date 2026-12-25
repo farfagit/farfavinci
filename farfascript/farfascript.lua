@@ -75,6 +75,11 @@ local function publier(cle, valeur)
     print("[farfascript] Erreur : " .. tostring(err))
 end
 
+-- Avancement (0 à 1) de la demande en cours, dessiné par l'application
+local function avancer(req, part)
+    publier("FSProgres", req.id .. ":" .. string.format("%.3f", part))
+end
+
 local function contexte()
     if not RESOLVE then error("Objet DaVinci introuvable") end
     local projet = RESOLVE:GetProjectManager():GetCurrentProject()
@@ -190,6 +195,7 @@ function commandes.render_audio(req)
                 if js ~= "Complete" then error("Rendu audio : " .. js) end
                 break
             end
+            avancer(req, (tonumber(st.CompletionPercentage) or 0) / 100)
             if os.time() - t0 > 3600 then error("Rendu audio trop long") end
             bmd.wait(0.5)
         end
@@ -425,6 +431,7 @@ function commandes.add_captions(req)
             end
             naturaliser(comp, tool, data.anim)
         end)
+        if i % 5 == 0 then avancer(req, i / #liste) end
         if ok then poses = poses + 1 else
             rates = rates + 1
             premiere_erreur = premiere_erreur or tostring(e)
